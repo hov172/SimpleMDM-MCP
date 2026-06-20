@@ -1,0 +1,7 @@
+serial,device,profile_name,profile_identifier,via,installed
+C02FAC111,Alice MBP,WiFi - Campus,com.example.wifi,Faculty,yes
+C02FAC111,Alice MBP,FileVault Escrow,com.example.fv,Faculty,no
+C02FAC111,Alice MBP,Zoom Settings,com.example.zoomcfg,Faculty Apps,no
+D25STA222,Bob iMac,FileVault Escrow,com.example.fv,Staff iMacs,yes
+D25STA222,Bob iMac,Zoom Settings,com.example.zoomcfg,Faculty Apps,no
+F44PAD444,Library iPad,Library Web Clip,com.example.webclip,direct,no
