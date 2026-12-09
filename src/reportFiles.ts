@@ -111,7 +111,13 @@ export interface ReportFile { path: string; bytes: number; modified: string }
 
 function walk(dir: string, depth: number, out: ReportFile[]): void {
   if (depth > MAX_DEPTH || out.length >= MAX_LISTED) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return; // a folder the app cannot read (a new volume's root-only lost+found): skip it
+  }
+  for (const entry of entries) {
     if (out.length >= MAX_LISTED) return;
     const full = join(dir, entry.name);
     if (entry.isSymbolicLink()) continue;

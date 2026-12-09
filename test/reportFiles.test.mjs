@@ -292,3 +292,17 @@ test("remote: run_report_diff refuses a symlinked folder", async () => {
     assert.equal(res.isError, true);
   });
 });
+
+test("listReportFiles: a folder the app cannot read (a fresh volume's lost+found) is skipped, not fatal", async () => {
+  const { chmodSync } = await import("node:fs");
+  mkdirSync(join(root, "lost+found"), { recursive: true });
+  writeFileSync(join(root, "lost+found", "hidden.txt"), "x");
+  chmodSync(join(root, "lost+found"), 0o000);
+  try {
+    const out = rf.listReportFiles();
+    assert.ok(out.files.length > 0);
+    assert.ok(!out.files.some(f => f.path.startsWith("lost+found")));
+    const described = await rf.describeOutput(root, { remote: false });
+    assert.ok(Array.isArray(described.output_files));
+  } finally { chmodSync(join(root, "lost+found"), 0o755); }
+});
