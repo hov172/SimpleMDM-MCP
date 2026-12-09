@@ -515,7 +515,7 @@ behavior per tool category, and the CLI.
 
 ## Tools
 
-The server registers **203 tools** covering the full SimpleMDM API surface (including, within that total: 31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
+The server registers **205 tools** covering the full SimpleMDM API surface (including, within that total: 31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
 
 Apple schema helpers (`search_apple_device_management_schemas`, `get_apple_device_management_schema`, `validate_apple_payload`, `build_mobileconfig`, `build_custom_declaration_payload`, plus convenience builders for Wi-Fi, restrictions, SCEP/certificates, VPN, web clips, content filters, FileVault escrow, firewall, passcode, and software update settings) use `data/apple-device-management/schema-cache.json`, generated from Apple's public `apple/device-management` YAML schemas, with curated fallback data for high-value payloads. They do not call the third-party Apple Profile Builder site at runtime. See [`docs/apple-schema-helpers.md`](docs/apple-schema-helpers.md) for the search -> validate/build -> create SimpleMDM profile/declaration workflow and [`data/apple-device-management/README.md`](data/apple-device-management/README.md) for cache refresh/maintenance details.
 
@@ -630,9 +630,11 @@ before the page opens.
 | `SIMPLEMDM_MAX_PAGES` | No | `200` | Safety cap on pagination (all list tools, fleet-analytics tools, resources). Each page fetches 100 records, so `200` = 20,000 max. Raise for very large fleets. |
 | `SIMPLEMDM_CACHE_TTL_MS` | No | `300000` | In-memory cache TTL in milliseconds (default 5 min). All list endpoints and fleet-iteration results are cached; write operations automatically invalidate affected entries. Set to `0` to disable caching. |
 | `SIMPLEMDM_TOOL_ALLOWLIST` | No | *(all tools)* | Comma-separated tool names or `*` globs (e.g. `check_for_update,get_fleet_summary,get_*`) to expose; everything else is hidden from `tools/list` and refused by `tools/call`. The full catalog is ~24k tokens of schema — use this with local models (Ollama/OpenCode) that cannot ingest it in time. Unmatched patterns are reported on stderr at startup. |
-| `SIMPLEMDM_TOOL_DENYLIST` | No | *(none)* | Comma-separated tool names or `*` globs to hide, applied after `SIMPLEMDM_TOOL_ALLOWLIST`. Used by the Fly.io config to hide report tools whose output files remote clients cannot fetch. |
+| `SIMPLEMDM_TOOL_DENYLIST` | No | *(none)* | Comma-separated tool names or `*` globs to hide, applied after `SIMPLEMDM_TOOL_ALLOWLIST`. Not set by default, so the report tools are available over Fly; add names to hide them for everyone. |
 | `MCP_TRANSPORT` | No | `stdio` | Set `http` to serve MCP over Streamable HTTP (remote mode) instead of stdio. Requires `MCP_HTTP_TOKEN` and/or `MCP_HTTP_TOKENS`. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
 | `MCP_HTTP_TOKEN` | HTTP mode | — | One shared bearer token (min 32 chars) for `POST /mcp`; appears in logs as `default`. |
+| `MCP_PUBLIC_URL` | No | `https://<app>.fly.dev` on Fly | Base URL in report download links (`/dl/...`). |
+| `MCP_DOWNLOAD_TTL_SECONDS` | No | `900` | Report download link lifetime in seconds (60 to 3600). |
 | `MCP_HTTP_RATE_LIMIT` | No | `120` | Remote (HTTP) requests per minute per token; `0` disables. Over the limit gets `429` + `Retry-After`. |
 | `MCP_HTTP_AUTH_FAIL_LIMIT` | No | `10` | Wrong bearer attempts per minute per source address before further wrong attempts get `429` (plus a global budget of 10x that); correct tokens are never throttled by failures; `0` disables. |
 | `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |

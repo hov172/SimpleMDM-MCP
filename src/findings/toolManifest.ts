@@ -339,6 +339,8 @@ export const TOOL_MANIFEST: Record<string, ToolManifestEntry> = {
   "rotate_filevault_recovery_key": { toolType: "action", publishable: true, supportsAutoPublish: true, actionFailure: { entityIdField: "device_id", entityLabel: "device" } },
   "rotate_firmware_password": { toolType: "action", publishable: true, supportsAutoPublish: true, actionFailure: { entityIdField: "device_id", entityLabel: "device" } },
   "rotate_recovery_lock_password": { toolType: "action", publishable: true, supportsAutoPublish: true, actionFailure: { entityIdField: "device_id", entityLabel: "device" } },
+  "list_report_files": { toolType: "read_only_query", publishable: false, supportsAutoPublish: false },
+  "read_report_file": { toolType: "read_only_query", publishable: false, supportsAutoPublish: false },
   "run_config_backup": { toolType: "reporting_export", publishable: false, supportsAutoPublish: false },
   "run_device_logs_audit": { toolType: "audit", publishable: true, supportsAutoPublish: false },
   "run_fleet_audit": { toolType: "audit", publishable: true, supportsAutoPublish: false },

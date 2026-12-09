@@ -112,8 +112,12 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
 - Remote callers are **refused `show_secrets`** (FileVault keys, firmware/recovery-lock
   passwords, Activation Lock bypass codes, admin passwords), even if your SimpleMDM key
   could return them. Also make sure the SimpleMDM key lacks the *Device Secrets* permission.
-- `fly.toml` sets `SIMPLEMDM_TOOL_DENYLIST` to hide the report tools that write files to the
-  container's temporary disk, where remote clients cannot fetch them.
+- The report tools (`run_fleet_audit`, `run_device_logs_audit`, `run_inventory_report`,
+  `run_report_diff`, `run_config_backup`, `generate_report`) are available to remote callers, but
+  confined to the `reports/` folder (a remote caller cannot name any other path). They write to a
+  Fly volume and hand the files back through `read_report_file` or short-lived signed links, see
+  [Reports and files](#reports-and-files). Hide any of them for everyone with
+  `SIMPLEMDM_TOOL_DENYLIST` (in `fly.toml` or on the admin page).
 - Remote callers are **read-only by default**: write tools are hidden from `tools/list` and
   refused, unless you set `MCP_HTTP_ALLOW_WRITES=true` (see the configuration reference).
 - Per-token rate limit (default 120 requests/minute) and a wrong-token throttle (default 10
@@ -178,7 +182,6 @@ primary_region = "iad"        # pick the region nearest you: fly platform region
 [env]
   MCP_TRANSPORT = "http"
   PORT = "8080"
-  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,..."   # shipped value hides the file-writing report tools
 
 [http_service]
   internal_port = 8080
@@ -338,9 +341,9 @@ copy the file again after changes made elsewhere.
 **Tool access.** The page pre-fills the allow and deny lists from `fly.toml`. Saving stores your
 lists in `reports/fly-tool-lists.json` (gitignored) and applies them to Fly as the secrets
 `SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST`. Fly documents that secrets override
-`[env]` values with the same name, so yours win over `fly.toml`. Note the default deny list hides
-the report tools that write files: if you replace it, keep those names unless you want them
-exposed. An empty deny list overrides the default with a placeholder that matches no tool.
+`[env]` values with the same name, so yours win over `fly.toml`. `fly.toml` ships with no deny
+list, so every tool is available; add names to hide them. An empty deny list is stored as a
+placeholder that matches no tool.
 "Reset" removes your lists and the secrets, so `fly.toml` applies again. A pattern that matches no
 tool is accepted; the server logs "patterns matching nothing" at startup, which shows in Recent logs.
 
@@ -411,7 +414,42 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `MCP_TRANSPORT` | `fly.toml` | Must be `http` for Fly. Already set. |
 | `PORT` | `fly.toml` | Must match `internal_port` (8080). Already set. |
 | `SIMPLEMDM_TOOL_ALLOWLIST` | `fly.toml` or secret | Only expose these tools (names or `*` globs). |
-| `SIMPLEMDM_TOOL_DENYLIST` | `fly.toml` | Hide these tools. Pre-set to hide the report tools that write files. |
+| `SIMPLEMDM_TOOL_DENYLIST` | `fly.toml` or secret | Hide these tools (names or `*` globs). Not set by default: all report tools are available. |
+| `MCP_PUBLIC_URL` | `fly.toml` or secret | Base URL used in download links. Defaults to `https://<app>.fly.dev` (Fly sets `FLY_APP_NAME`). |
+| `MCP_DOWNLOAD_TTL_SECONDS` | `fly.toml` or secret | How long a download link works: default 900 (15 minutes), allowed 60 to 3600. |
+| `MCP_REPORTS_DIR` | testing | Overrides the reports folder. Leave unset; on Fly it is `/app/reports`, the volume. |
+
+## Reports and files
+
+The report tools write their files to `/app/reports`, which `fly.toml` mounts as a **1 GB Fly volume**
+(`reports_data`, about $0.15 per GB per month; Fly needs a payment method). The volume keeps files
+across restarts, so `run_report_diff` can compare an earlier run with a later one. `fly deploy`
+creates it the first time. A volume belongs to one machine in one region, so this app runs a single
+machine. The machine now has 1 GB of memory because a full inventory or a Word/PDF report does not fit
+in 512 MB.
+
+How a person gets a file, whichever AI client they use:
+
+1. **In the reply.** Each report tool returns its summary and the first 15,000 characters of the
+   report, plus `output_files` (name, size, time).
+2. **By reading it.** `read_report_file` pages any file through the normal tool channel: text comes
+   back as text, other files (docx, pdf, tar.gz) as base64. The assistant asks for the next page
+   until `next_offset` is empty. This works in every client, because it is an ordinary tool.
+3. **By link.** Over HTTP the tools also return `download_links`: signed URLs
+   (`/dl/<file>?exp=...&sig=...`) that work in a browser with no token, for 15 minutes, for that one
+   file. A folder with more than 10 files also gets one `_all-files.tar.gz` archive. Anyone who has the
+   link can download that file until it expires, so treat a link like the file itself. Links stop
+   working when the app restarts.
+
+`list_report_files` shows what is on the volume and how much space is free. Nothing deletes old
+reports for you: check free space now and then and remove old folders with
+`fly ssh console -C "rm -rf /app/reports/<folder>"`, run by you.
+
+**Who can see what.** Every person with a token can run these tools and read every file, including
+profile contents from `run_config_backup` (which can hold Wi-Fi passwords or certificates). Tool
+lists are app-wide, not per person: to keep a tool such as `run_config_backup` away from everyone, add it
+to the deny list on the admin page's tool lists card (or `SIMPLEMDM_TOOL_DENYLIST` in `fly.toml`). Giving
+only some people a tool would need a separate app.
 
 ## Connect your clients
 

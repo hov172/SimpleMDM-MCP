@@ -1,0 +1,219 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer as createHttp, request } from "node:http";
+
+process.env.SIMPLEMDM_TEST_MODE = "true";
+process.env.SIMPLEMDM_API_KEY = "dummy-key";
+const root = realpathSync(mkdtempSync(join(tmpdir(), "reports-")));
+process.env.MCP_REPORTS_DIR = root;
+mkdirSync(join(root, "audit-1"), { recursive: true });
+writeFileSync(join(root, "audit-1", "report.md"), "# Title\n" + "é".repeat(50) + "\n");
+writeFileSync(join(root, "audit-1", "data.csv"), "a,b\n1,2\n");
+writeFileSync(join(root, "audit-1", "report.docx"), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 255]));
+const outside = realpathSync(mkdtempSync(join(tmpdir(), "outside-")));
+writeFileSync(join(outside, "secret.txt"), "top secret");
+symlinkSync(outside, join(root, "escape"));
+symlinkSync(join(outside, "secret.txt"), join(root, "audit-1", "link.txt"));
+
+const rf = await import("../dist/reportFiles.js");
+const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+const { createServer } = await import("../dist/index.js");
+
+test("confineToReports: accepts paths inside the reports folder, refuses everything else", () => {
+  assert.equal(rf.confineToReports("audit-1"), join(root, "audit-1"));
+  assert.equal(rf.confineToReports("reports/audit-1"), join(root, "audit-1"), "the reports/ prefix the tools document still works");
+  assert.equal(rf.confineToReports(join(root, "audit-1")), join(root, "audit-1"), "an absolute path inside is fine");
+  for (const bad of ["../x", "audit-1/../../x", outside, join(outside, "secret.txt"), "/etc/passwd", "escape/secret.txt", "a\0b", ""]) {
+    assert.throws(() => rf.confineToReports(bad), /reports/i, JSON.stringify(bad));
+  }
+});
+
+test("listReportFiles: lists nested regular files, skips symlinks, reports free space", () => {
+  const out = rf.listReportFiles();
+  const names = out.files.map(f => f.path).sort();
+  assert.deepEqual(names, ["audit-1/data.csv", "audit-1/report.docx", "audit-1/report.md"]);
+  assert.ok(out.files.every(f => Number.isInteger(f.bytes) && typeof f.modified === "string"));
+  assert.equal(typeof out.free_bytes, "number");
+  assert.deepEqual(rf.listReportFiles("audit-1").files.length, 3);
+  assert.throws(() => rf.listReportFiles("../"), /reports/i);
+});
+
+test("readReportChunk: pages text without splitting a character, returns base64 for binary, refuses escapes", () => {
+  const first = rf.readReportChunk("audit-1/report.md", 0, 11);
+  assert.equal(first.encoding, "utf8");
+  assert.ok(!first.content.includes("�"), "no broken character at the cut");
+  assert.ok(first.next_offset > 0 && first.next_offset <= 11);
+  let text = first.content, next = first.next_offset;
+  while (next !== null) { const part = rf.readReportChunk("audit-1/report.md", next, 11); text += part.content; next = part.next_offset; }
+  assert.equal(text, "# Title\n" + "é".repeat(50) + "\n", "pages reassemble to the original");
+
+  const bin = rf.readReportChunk("audit-1/report.docx");
+  assert.equal(bin.encoding, "base64");
+  assert.deepEqual([...Buffer.from(bin.content, "base64")], [0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 255]);
+  assert.equal(bin.next_offset, null);
+  assert.equal(bin.total_bytes, 8);
+
+  for (const bad of ["../x", "escape/secret.txt", "audit-1/link.txt", "audit-1", "missing.txt", "/etc/passwd"]) {
+    assert.throws(() => rf.readReportChunk(bad), /./, bad);
+  }
+  assert.throws(() => rf.readReportChunk("audit-1/data.csv", -1), /offset/i);
+});
+
+test("download links: valid links verify; changed path, expiry or signature do not; expired links fail", () => {
+  const now = 1_000_000;
+  const link = rf.signDownload("audit-1/data.csv", 900, now);
+  assert.equal(link.expires, now + 900);
+  assert.equal(rf.verifyDownload("audit-1/data.csv", link.expires, link.sig, now + 10), true);
+  assert.equal(rf.verifyDownload("audit-1/report.md", link.expires, link.sig, now + 10), false, "other file");
+  assert.equal(rf.verifyDownload("audit-1/data.csv", link.expires + 1, link.sig, now + 10), false, "extended expiry");
+  assert.equal(rf.verifyDownload("audit-1/data.csv", link.expires, link.sig.slice(0, -2) + "xx", now + 10), false, "bad signature");
+  assert.equal(rf.verifyDownload("audit-1/data.csv", link.expires, "", now + 10), false);
+  assert.equal(rf.verifyDownload("audit-1/data.csv", link.expires, link.sig, link.expires + 1), false, "expired");
+});
+
+test("describeOutput: relative folder, file list, links only for remote callers, and an archive for big folders", async () => {
+  process.env.MCP_PUBLIC_URL = "https://example.test";
+  const local = await rf.describeOutput(join(root, "audit-1"), { remote: false });
+  assert.equal(local.output_dir, "audit-1");
+  assert.equal(local.output_files.length, 3);
+  assert.equal(local.download_links, undefined, "no links for stdio callers");
+  const remote = await rf.describeOutput(join(root, "audit-1"), { remote: true });
+  assert.equal(remote.download_links.length, 3);
+  assert.match(remote.download_links[0].url, /^https:\/\/example\.test\/dl\/audit-1\/.+\?exp=\d+&sig=[\w-]+$/);
+  mkdirSync(join(root, "big"), { recursive: true });
+  for (let i = 0; i < 14; i++) writeFileSync(join(root, "big", `f${i}.txt`), `file ${i}\n`);
+  const big = await rf.describeOutput(join(root, "big"), { remote: true });
+  assert.match(big.archive.path, /^big\/_all-files\.tar\.gz$/);
+  assert.match(big.archive.url, /\/dl\/big\/_all-files\.tar\.gz\?exp=/);
+  assert.ok(big.download_links.length <= 10, "individual links stay short once there is an archive");
+  writeFileSync(join(root, "big", "report.md"), "# the report\n");
+  writeFileSync(join(root, "big", "summary.txt"), "summary\n");
+  const ranked = await rf.describeOutput(join(root, "big"), { remote: true });
+  const linked = ranked.download_links.map(l => l.path);
+  assert.ok(linked.includes("big/report.md") && linked.includes("big/summary.txt"), `the main report and summary always get a link: ${linked}`);
+});
+
+const TOKEN = "t".repeat(40);
+const startServer = (authFailPerMin = 50) => new Promise(resolve => {
+  const http = startHttpServer(() => createServer(), parseTokens(undefined, `alice:${TOKEN}`), 0, { authFailPerMin });
+  http.listen(0, "127.0.0.1", () => resolve({ http, port: http.address().port }));
+});
+const get = (port, path, { method = "GET", headers = {} } = {}) => new Promise(done => {
+  const req = request({ host: "127.0.0.1", port, path, method, headers }, res => {
+    const chunks = [];
+    res.on("data", c => chunks.push(c));
+    res.on("end", () => done({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+  });
+  req.end();
+});
+const linkPath = rel => { const { expires, sig } = rf.signDownload(rel, 900); return `/dl/${rel.split("/").map(encodeURIComponent).join("/")}?exp=${expires}&sig=${sig}`; };
+
+test("GET /dl/<path>: serves a file for a valid link with no bearer token, as a safe attachment", async () => {
+  const { http, port } = await startServer();
+  try {
+    const ok = await get(port, linkPath("audit-1/data.csv"));
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.toString(), "a,b\n1,2\n");
+    assert.match(ok.headers["content-disposition"], /^attachment; filename="data\.csv"/);
+    assert.equal(ok.headers["x-content-type-options"], "nosniff");
+    assert.match(ok.headers["cache-control"], /no-store/);
+    assert.match(ok.headers["content-security-policy"], /sandbox/);
+    assert.equal((await get(port, linkPath("audit-1/report.docx"))).headers["content-type"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    const head = await get(port, linkPath("audit-1/data.csv"), { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.body.length, 0);
+  } finally { http.close(); }
+});
+
+test("GET /dl/<path>: refuses bad signatures, other methods, traversal, symlinks and missing files", async () => {
+  const { http, port } = await startServer();
+  try {
+    const good = linkPath("audit-1/data.csv");
+    assert.equal((await get(port, good.replace(/sig=.{4}/, "sig=AAAA"))).status, 403);
+    assert.equal((await get(port, "/dl/audit-1/data.csv")).status, 403, "no signature");
+    assert.equal((await get(port, good, { method: "POST" })).status, 405);
+    assert.equal((await get(port, linkPath("audit-1/report.md").replace("report.md", "data.csv"))).status, 403, "signature is bound to the path");
+    assert.equal((await get(port, linkPath("audit-1/link.txt"))).status, 404, "symlink");
+    assert.equal((await get(port, linkPath("escape/secret.txt"))).status, 404, "symlinked folder");
+    assert.equal((await get(port, linkPath("audit-1/nope.txt"))).status, 404);
+    assert.equal((await get(port, "/dl/..%2F..%2Fetc%2Fpasswd?exp=9999999999&sig=x")).status, 403);
+  } finally { http.close(); }
+});
+
+test("GET /dl/<path>: repeated bad signatures are throttled like wrong tokens, and a good link still works", async () => {
+  const { http, port } = await startServer(3);
+  try {
+    const statuses = [];
+    for (let i = 0; i < 6; i++) statuses.push((await get(port, "/dl/audit-1/data.csv?exp=9999999999&sig=bad")).status);
+    assert.ok(statuses.includes(429), `expected a 429 in ${statuses}`);
+    assert.equal((await get(port, linkPath("audit-1/data.csv"))).status, 200, "a valid link is never throttled by failures");
+  } finally { http.close(); }
+});
+
+// ── through the MCP endpoint, as a remote caller ─────────────────────────────
+const INIT = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+async function rpc(base, body, sessionId) {
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${TOKEN}` };
+  if (sessionId) headers["mcp-session-id"] = sessionId;
+  const res = await fetch(`${base}/mcp`, { method: "POST", headers, body: JSON.stringify(body) });
+  const text = await res.text();
+  const data = text.split("\n").find(l => l.startsWith("data:"));
+  return { sessionId: res.headers.get("mcp-session-id"), json: data ? JSON.parse(data.slice(5)) : undefined };
+}
+async function withRemote(fn) {
+  const { http, port } = await startServer();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const session = (await rpc(base, INIT)).sessionId;
+    const call = async (name, args) => {
+      const res = await rpc(base, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } }, session);
+      const result = res.json.result;
+      return { isError: result.isError === true, text: result.content[0].text };
+    };
+    await fn({ base, call, session });
+  } finally { http.close(); }
+}
+
+test("remote: all six report tools and both file tools are listed (no deny list in the test environment)", async () => {
+  await withRemote(async ({ base, session }) => {
+    const res = await rpc(base, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, session);
+    const names = res.json.result.tools.map(t => t.name);
+    for (const n of ["run_fleet_audit", "run_device_logs_audit", "run_config_backup", "run_report_diff", "run_inventory_report", "generate_report", "list_report_files", "read_report_file"]) {
+      assert.ok(names.includes(n), n);
+    }
+  });
+});
+
+test("remote: list_report_files gives links that download, and read_report_file pages the same file", async () => {
+  process.env.MCP_PUBLIC_URL = "";
+  await withRemote(async ({ base, call }) => {
+    const listed = JSON.parse((await call("list_report_files", { dir: "audit-1" })).text);
+    assert.equal(listed.files.length, 3);
+    const csv = listed.download_links.find(l => l.path === "audit-1/data.csv");
+    const fetched = await fetch(base + csv.url);
+    assert.equal(fetched.status, 200);
+    assert.equal(await fetched.text(), "a,b\n1,2\n");
+    const page = JSON.parse((await call("read_report_file", { path: "audit-1/data.csv" })).text);
+    assert.equal(page.content, "a,b\n1,2\n");
+    assert.equal(page.next_offset, null);
+  });
+});
+
+test("remote: file tools and report folders cannot reach outside reports/", async () => {
+  await withRemote(async ({ call }) => {
+    for (const path of ["/etc/passwd", "../x", "escape/secret.txt", "audit-1/link.txt"]) {
+      const res = await call("read_report_file", { path });
+      assert.equal(res.isError, true, path);
+    }
+    assert.equal((await call("list_report_files", { dir: ".." })).isError, true);
+    for (const tool of ["run_fleet_audit", "run_device_logs_audit", "run_inventory_report", "run_config_backup"]) {
+      const res = await call(tool, { out_dir: join(outside, "evil") });
+      assert.equal(res.isError, true, tool);
+      assert.match(res.text, /inside the reports\/ folder/i, tool);
+    }
+    assert.equal((await call("run_report_diff", { before_dir: "/etc", after_dir: "/tmp" })).isError, true);
+  });
+});

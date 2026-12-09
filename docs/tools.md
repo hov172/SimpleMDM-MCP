@@ -1,6 +1,6 @@
 # Tools
 
-The server registers **203 tools** covering the full SimpleMDM API surface (31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
+The server registers **205 tools** covering the full SimpleMDM API surface (31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
 
 ## Write-safety gate
 
@@ -40,6 +40,8 @@ quick walkthrough with a `wipe_device` example: [README — Write safety](../REA
 | `run_report_diff` | Compare two local inventory report run dirs (both under the install root's `reports/`): devices added/removed, meaningful field changes, findings new vs resolved; writes `diff-vs-<before>.md` into the after dir. Purely local — no API calls |
 | `run_config_backup` | Disaster-recovery export: downloads every custom profile's mobileconfig + custom declarations, plus scripts/groups/attributes records, with a sha256 manifest, to `reports/config-backup-<ts>/` under the installed package root |
 | `generate_report` | Generate a fleet dossier **in-process** (audit/inventory/logs/executive-summary) and return `WriteResult` metadata (out_dir + per-file sha256). Relative output paths resolve under the installed package root. Two modes: catalog (`report` + `scope`, same registry as the CLI) or dynamic (`spec`, a declarative report rendered in the house style over a chosen data adapter) |
+| `list_report_files` | List the report files the server has written (newest first, with sizes and free disk space). Over HTTP each file also gets a short-lived signed download link. |
+| `read_report_file` | Read one report file in pages through the normal tool channel: text as text, anything else (docx, pdf, archives) as base64. Call again with `offset` = the previous `next_offset` until it is null. |
 
 **Apple schema helpers**
 
