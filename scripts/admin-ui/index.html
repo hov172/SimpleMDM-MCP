@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>SimpleMDM MCP admin</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <h1>SimpleMDM MCP admin</h1>
+    <p id="app-name" class="muted"></p>
+  </header>
+
+  <main>
+    <p id="banner" class="banner" role="alert" hidden></p>
+
+    <section aria-labelledby="people-h">
+      <h2 id="people-h">People</h2>
+      <form id="add-form" autocomplete="off">
+        <label for="new-name">New person (letters, digits, - or _)</label>
+        <input id="new-name" name="name" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" required>
+        <button type="submit">Create token</button>
+      </form>
+      <ul id="users"></ul>
+      <p class="muted">Creating or revoking a token restarts the app and ends live sessions.</p>
+    </section>
+
+    <section id="reveal" aria-labelledby="reveal-h" hidden>
+      <h2 id="reveal-h">Connect details</h2>
+      <p class="muted">Send these through a password manager, not chat or email.</p>
+      <dl>
+        <dt>URL</dt><dd id="r-url"></dd>
+        <dt>Token</dt><dd id="r-token"></dd>
+        <dt>Claude Code command</dt><dd id="r-command"></dd>
+      </dl>
+      <button id="copy-token" type="button">Copy token</button>
+      <button id="copy-command" type="button">Copy command</button>
+      <button id="hide-reveal" type="button">Hide</button>
+    </section>
+
+    <section aria-labelledby="logs-h">
+      <h2 id="logs-h">Recent logs</h2>
+      <button id="refresh-logs" type="button">Refresh</button>
+      <pre id="logs" aria-live="polite"></pre>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
