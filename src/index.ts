@@ -2,7 +2,7 @@
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startHttpServer } from "./httpTransport.js";
+import { startHttpServer, parseTokens } from "./httpTransport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -4813,10 +4813,19 @@ async function buildWritePlan(name: string, tier: RiskTier, args: Args): Promise
 // Exported for tests only (e.g. test/findings/actionFailureWiring.test.mjs), so a test
 // can drive the real CallToolRequestSchema handler in-process via an MCP SDK
 // InMemoryTransport pair instead of spawning a subprocess or duplicating its logic.
-export const server = new Server(
-  { name: "simplemdm-mcp", version: PKG_VERSION },
-  { capabilities: { tools: {}, resources: {}, prompts: {} } }
-);
+// Request handlers are recorded here and applied to every Server we create, so the
+// HTTP transport can run one independent Server per client session (the handlers
+// are stateless module-level functions, so sharing them is safe).
+const handlerRegistrars: Array<(s: Server) => void> = [];
+
+export function createServer(): Server {
+  const s = new Server(
+    { name: "simplemdm-mcp", version: PKG_VERSION },
+    { capabilities: { tools: {}, resources: {}, prompts: {} } }
+  );
+  for (const register of handlerRegistrars) register(s);
+  return s;
+}
 
 // ─── Tool allowlist ──────────────────────────────────────────────────────────
 // SIMPLEMDM_TOOL_ALLOWLIST="get_fleet_summary,get_device,list_*" trims what
@@ -4840,9 +4849,9 @@ if (EXPOSED.tools.length !== TOOLS.length) {
     (EXPOSED.unmatched.length ? `; patterns matching nothing: ${EXPOSED.unmatched.join(", ")}` : ""));
 }
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: EXPOSED.tools }));
+handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: EXPOSED.tools })));
 
-server.setRequestHandler(CallToolRequestSchema, async (req) => {
+handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args = {} } = req.params;
   if (!EXPOSED_NAMES.has(name)) {
     return { content: [{ type: "text", text: `Tool "${name}" is not exposed by this server (SIMPLEMDM_TOOL_ALLOWLIST).` }], isError: true };
@@ -4936,21 +4945,21 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
     return { content: [{ type: "text", text: `Error: ${formatError(err)}` }], isError: true };
   }
-});
+}));
 
-server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: RESOURCES }));
+handlerRegistrars.push((s) => s.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: RESOURCES })));
 
-server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+handlerRegistrars.push((s) => s.setRequestHandler(ReadResourceRequestSchema, async (req) => {
   const uri = req.params.uri;
   const data = await readResource(uri);
   return {
     contents: [{ uri, mimeType: "application/json", text: JSON.stringify(data) }],
   };
-});
+}));
 
-server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: PROMPTS }));
+handlerRegistrars.push((s) => s.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: PROMPTS })));
 
-server.setRequestHandler(GetPromptRequestSchema, async (req) => {
+handlerRegistrars.push((s) => s.setRequestHandler(GetPromptRequestSchema, async (req) => {
   const name = req.params.name;
   const args = req.params.arguments as Record<string, string> | undefined;
   const text = promptBody(name, args);
@@ -4959,7 +4968,9 @@ server.setRequestHandler(GetPromptRequestSchema, async (req) => {
     description: prompt?.description,
     messages: [{ role: "user", content: { type: "text", text } }],
   };
-});
+}));
+
+export const server = createServer();
 
 async function main(): Promise<void> {
   if (!USE_LOCAL_APP && !API_KEY) {
@@ -4968,8 +4979,8 @@ async function main(): Promise<void> {
   if (USE_LOCAL_APP) await checkLocalApp();
 
   if (process.env.MCP_TRANSPORT === "http") {
-    const token = process.env.MCP_HTTP_TOKEN ?? "";
-    startHttpServer(server, token, Number(process.env.PORT ?? 8080));
+    const tokens = parseTokens(process.env.MCP_HTTP_TOKEN, process.env.MCP_HTTP_TOKENS);
+    startHttpServer(createServer, tokens, Number(process.env.PORT ?? 8080));
   } else {
     await server.connect(new StdioServerTransport());
   }
