@@ -62,4 +62,7 @@ RUN mkdir -p /app/reports /app/audit_log && chown node:node /app/reports /app/au
 
 USER node
 
+# Only used when MCP_TRANSPORT=http (remote mode); the default stdio mode opens no port.
+EXPOSE 8080
+
 CMD ["node", "dist/index.js"]

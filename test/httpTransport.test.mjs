@@ -75,3 +75,48 @@ test("several clients hold independent sessions at the same time", async () => {
     http.close();
   }
 });
+
+async function withServer(limits, fn) {
+  const http = startHttpServer(createServer, TOKENS, 0, limits);
+  await new Promise(r => http.once("listening", r));
+  try {
+    await fn(`http://127.0.0.1:${http.address().port}`);
+  } finally {
+    http.closeAllConnections();
+    http.close();
+  }
+}
+
+test("session cap: extra clients get 503 until a slot frees", async () => {
+  await withServer({ maxSessions: 1 }, async base => {
+    assert.equal((await rpc(base, ALICE, INIT)).status, 200);
+    assert.equal((await rpc(base, BOB, INIT)).status, 503);
+  });
+});
+
+test("idle sessions expire and then answer 404", async () => {
+  await withServer({ idleMs: 30, sweepMs: 15 }, async base => {
+    const a = await rpc(base, ALICE, INIT);
+    assert.equal((await rpc(base, ALICE, LIST, a.sessionId)).status, 200);
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal((await rpc(base, ALICE, LIST, a.sessionId)).status, 404);
+  });
+});
+
+test("remote callers cannot request show_secrets, and tool calls are logged by token name", async () => {
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => { logged.push(args.join(" ")); };
+  try {
+    await withServer({}, async base => {
+      const a = await rpc(base, ALICE, INIT);
+      const call = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_device", arguments: { device_id: "1", show_secrets: true } } };
+      const res = await rpc(base, ALICE, call, a.sessionId);
+      assert.equal(res.json.result.isError, true);
+      assert.match(res.json.result.content[0].text, /show_secrets is disabled/);
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.ok(logged.some(l => l.includes('tool call: get_device by "alice"')), logged.join("\n"));
+});
