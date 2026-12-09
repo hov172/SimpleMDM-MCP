@@ -7,13 +7,22 @@
   history.replaceState(null, "", location.pathname); // drop the key from the address bar and history
 
   const $ = id => document.getElementById(id);
-  const banner = $("banner");
+  const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+  let toastTimer;
 
-  const showBanner = (message, isError = true) => {
-    banner.textContent = message;
-    banner.hidden = !message;
-    banner.classList.toggle("error", isError);
-  };
+  function toast(message, isError = false) {
+    const el = $("toast");
+    clearTimeout(toastTimer);
+    el.textContent = message;
+    el.classList.toggle("error", isError);
+    el.hidden = !message;
+    if (message) toastTimer = setTimeout(() => (el.hidden = true), isError ? 9000 : 4000);
+  }
+
+  function setStatus(kind, text) {
+    $("status-pill").className = `pill pill-${kind}`;
+    $("status-text").textContent = text;
+  }
 
   async function api(method, path, body) {
     const response = await fetch(path, {
@@ -28,64 +37,100 @@
     return data;
   }
 
+  async function guarded(task) {
+    try {
+      toast("");
+      await task();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  function askConfirm(title, text, label) {
+    const dialog = $("confirm");
+    $("confirm-title").textContent = title;
+    $("confirm-text").textContent = text;
+    $("confirm-ok").textContent = label;
+    return new Promise(resolve => {
+      const finish = result => {
+        dialog.close();
+        $("confirm-ok").removeEventListener("click", onOk);
+        $("confirm-cancel").removeEventListener("click", onCancel);
+        dialog.removeEventListener("cancel", onCancel);
+        resolve(result);
+      };
+      const onOk = () => finish(true);
+      const onCancel = event => {
+        event?.preventDefault?.();
+        finish(false);
+      };
+      $("confirm-ok").addEventListener("click", onOk);
+      $("confirm-cancel").addEventListener("click", onCancel);
+      dialog.addEventListener("cancel", onCancel);
+      dialog.showModal();
+      $("confirm-cancel").focus();
+    });
+  }
+
   function reveal(details) {
     $("r-url").textContent = details.url;
     $("r-token").textContent = details.token;
     $("r-command").textContent = details.command;
     $("reveal").hidden = false;
+    $("reveal-empty").hidden = true;
     $("reveal").dataset.token = details.token;
     $("reveal").dataset.command = details.command;
-    $("reveal").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   function hideReveal() {
     $("reveal").hidden = true;
+    $("reveal-empty").hidden = false;
     for (const id of ["r-url", "r-token", "r-command"]) $(id).textContent = "";
     delete $("reveal").dataset.token;
     delete $("reveal").dataset.command;
   }
 
-  async function guarded(task) {
-    try {
-      showBanner("");
-      await task();
-    } catch (error) {
-      showBanner(error.message);
-    }
-  }
-
   function renderUsers(names) {
     const list = $("users");
+    $("user-count").textContent = String(names.length);
     list.replaceChildren();
     if (names.length === 0) {
       const empty = document.createElement("li");
-      empty.className = "muted";
-      empty.textContent = "No personal tokens yet.";
+      empty.className = "empty-row";
+      empty.textContent = "No personal tokens yet. Create one above.";
       list.append(empty);
       return;
     }
     for (const name of names) {
       const item = document.createElement("li");
+      const avatar = document.createElement("span");
+      avatar.className = "avatar";
+      avatar.textContent = name.charAt(0).toUpperCase();
       const label = document.createElement("span");
+      label.className = "name";
       label.textContent = name;
+      const actions = document.createElement("span");
+      actions.className = "row-actions";
       const show = document.createElement("button");
       show.type = "button";
+      show.className = "btn btn-sm";
       show.textContent = "Show";
       show.addEventListener("click", () => guarded(async () => reveal(await api("GET", `/api/users/${encodeURIComponent(name)}`))));
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "danger";
+      remove.className = "btn btn-sm btn-danger-ghost";
       remove.textContent = "Revoke";
       remove.addEventListener("click", () =>
         guarded(async () => {
-          if (!confirm(`Revoke ${name}? Their client stops working and the app restarts.`)) return;
+          if (!(await askConfirm(`Revoke ${name}?`, "Their client stops working and the app restarts, ending live sessions.", "Revoke"))) return;
           await api("DELETE", `/api/users/${encodeURIComponent(name)}`);
           hideReveal();
           await refreshUsers();
-          showBanner(`${name} revoked.`, false);
+          toast(`${name} revoked.`);
         }),
       );
-      item.append(label, show, remove);
+      actions.append(show, remove);
+      item.append(avatar, label, actions);
       list.append(item);
     }
   }
@@ -96,22 +141,45 @@
 
   const toLines = text => text.split("\n").map(line => line.trim()).filter(Boolean);
 
+  function updateCounts() {
+    $("allow-count").textContent = String(toLines($("allow-list").value).length);
+    $("deny-count").textContent = String(toLines($("deny-list").value).length);
+  }
+
   function renderTools(tools) {
     $("allow-list").value = tools.allow.join("\n");
     $("deny-list").value = tools.deny.join("\n");
-    $("tools-source").textContent =
-      tools.source === "saved"
-        ? "Using the lists saved here (they override fly.toml)."
-        : "Using the defaults from fly.toml. Saving creates your own lists.";
+    $("tools-source").textContent = tools.source === "saved" ? "Using your saved lists" : "Using fly.toml defaults";
+    updateCounts();
+  }
+
+  function renderLogs(lines) {
+    const box = $("logs");
+    box.replaceChildren();
+    if (lines.length === 0) {
+      const none = document.createElement("div");
+      none.className = "none";
+      none.textContent = "No recent log lines.";
+      box.append(none);
+      return;
+    }
+    for (const raw of lines) {
+      const text = raw.replace(ANSI, "");
+      const row = document.createElement("div");
+      row.className = /\b(error|fatal|panic)\b/i.test(text) ? "ln err" : /\b(warn|warning)\b/i.test(text) ? "ln warn" : /\bMCP session opened\b/.test(text) ? "ln ok" : "ln";
+      row.textContent = text;
+      box.append(row);
+    }
+    box.scrollTop = box.scrollHeight;
   }
 
   async function refreshLogs() {
-    $("logs").textContent = (await api("GET", "/api/logs")).lines.join("\n");
+    renderLogs((await api("GET", "/api/logs")).lines);
   }
 
   async function copy(text, label) {
     await navigator.clipboard.writeText(text);
-    showBanner(`${label} copied.`, false);
+    toast(`${label} copied.`);
   }
 
   $("add-form").addEventListener("submit", event => {
@@ -121,33 +189,42 @@
       reveal(await api("POST", "/api/users", { name: input.value.trim() }));
       input.value = "";
       await refreshUsers();
+      toast("Token created and applied.");
     });
   });
   $("tools-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
       renderTools(await api("PUT", "/api/tools", { allow: toLines($("allow-list").value), deny: toLines($("deny-list").value) }));
-      showBanner("Tool lists saved and applied. The app is restarting.", false);
+      toast("Tool lists saved and applied. The app is restarting.");
     });
   });
   $("reset-tools").addEventListener("click", () =>
     guarded(async () => {
-      if (!confirm("Remove your saved lists and go back to the fly.toml defaults? The app restarts.")) return;
+      if (!(await askConfirm("Reset tool access?", "Your saved lists are removed and the fly.toml defaults apply again. The app restarts.", "Reset"))) return;
       renderTools(await api("DELETE", "/api/tools"));
-      showBanner("Reset to the fly.toml defaults.", false);
+      toast("Reset to the fly.toml defaults.");
     }),
   );
+  $("allow-list").addEventListener("input", updateCounts);
+  $("deny-list").addEventListener("input", updateCounts);
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));
   $("copy-command").addEventListener("click", () => guarded(() => copy($("reveal").dataset.command ?? "", "Command")));
   $("hide-reveal").addEventListener("click", hideReveal);
   $("refresh-logs").addEventListener("click", () => guarded(refreshLogs));
 
-  guarded(async () => {
-    if (!key) throw new Error("No admin key. Open the full URL printed in the terminal.");
-    const status = await api("GET", "/api/status");
-    $("app-name").textContent = `Fly app: ${status.app}`;
-    renderUsers(status.users);
-    renderTools(await api("GET", "/api/tools"));
-    await refreshLogs();
-  });
+  (async () => {
+    try {
+      if (!key) throw new Error("No admin key. Open the full URL printed in the terminal.");
+      const status = await api("GET", "/api/status");
+      $("app-name").textContent = status.app;
+      renderUsers(status.users);
+      renderTools(await api("GET", "/api/tools"));
+      setStatus("ok", "Connected");
+      await refreshLogs();
+    } catch (error) {
+      setStatus("err", "Not connected");
+      toast(error.message, true);
+    }
+  })();
 })();
