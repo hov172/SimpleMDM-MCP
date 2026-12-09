@@ -7,6 +7,15 @@
 An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) that lets you query and manage your fleet using natural language through Claude Desktop, Claude Code, or any MCP-compatible client.
 
 
+## What's new
+
+- **Run it remotely.** Serve the server from Fly.io with per-person, revocable bearer tokens, so several people can connect from Claude Code, Claude Desktop or Codex without local Docker. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
+- **Read-only by default for remote callers.** Write tools stay hidden and refused over HTTP unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`. See [Write safety](#write-safety).
+- **Report tools over Fly.** The audit, inventory, diff and backup tools run remotely and save to a Fly volume.
+- **Local admin page.** `scripts/admin-ui.mjs` manages people and tokens, tool lists, limits, report storage and automatic report deletion from a browser. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
+
+Full history: [CHANGELOG.md](CHANGELOG.md).
+
 ## Contents
 
 - [What this lets you do](#what-this-lets-you-do)
