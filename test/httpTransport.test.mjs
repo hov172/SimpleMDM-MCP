@@ -159,6 +159,7 @@ test("invalid JSON gets 400 and responses carry hardening headers", async () => 
     assert.equal(res.status, 400);
     assert.equal(res.headers.get("x-content-type-options"), "nosniff");
     assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(res.headers.get("strict-transport-security"), /max-age=\d+/);
     const health = await fetch(`${base}/healthz`);
     assert.equal(health.headers.get("x-content-type-options"), "nosniff");
   });

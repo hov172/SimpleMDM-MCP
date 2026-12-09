@@ -180,6 +180,9 @@ export function startHttpServer(
   };
 
   const http = createServer((req, res) => {
+    // Set before anything else so SDK-written responses carry it too. Fly terminates TLS and redirects
+    // plain HTTP, so every response a client sees here arrived over HTTPS.
+    res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
     handler(req, res).catch(err => {
       if (err instanceof HttpError) {
         if (!res.headersSent) send(res, err.status, err.message);
