@@ -24,14 +24,15 @@ function sandbox() {
   const fly = join(dir, "fakefly");
   writeFileSync(fly, FAKE_FLY);
   chmodSync(fly, 0o755);
+  writeFileSync(join(dir, "fly.toml"), '[env]\n  MCP_TRANSPORT = "http"\n  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,generate_report"\n');
   process.env.FAKE_DIR = dir;
   delete process.env.FAKE_FAIL;
-  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
+  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
 }
 
 async function start(opts = {}) {
   const sb = sandbox();
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, key: KEY, ...opts });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, flyToml: sb.flyToml, key: KEY, ...opts });
   const { port } = await admin.listen(0);
   const call = (method, path, { headers = {}, body, key = KEY, host = `127.0.0.1:${port}`, json = true } = {}) =>
     new Promise((res, rej) => {
@@ -205,4 +206,83 @@ test("page script never uses innerHTML or inline handlers (XSS hygiene)", () => 
   const html = readFileSync(join(dir, "index.html"), "utf8");
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/.test(js));
   assert.ok(!/\son[a-z]+=|<script(?![^>]*\ssrc=)/i.test(html), "no inline handlers or inline scripts");
+});
+
+test("tools: with no saved lists it reports the fly.toml defaults", async () => {
+  const { admin, call } = await start();
+  try {
+    const res = (await call("GET", "/api/tools")).json();
+    assert.equal(res.source, "fly.toml");
+    assert.deepEqual(res.allow, []);
+    assert.deepEqual(res.deny, ["run_fleet_audit", "generate_report"]);
+    assert.deepEqual(res.defaults.deny, ["run_fleet_audit", "generate_report"]);
+  } finally { await admin.close(); }
+});
+
+test("tools: saving applies both lists as secrets over stdin and persists them", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    const res = await call("PUT", "/api/tools", { body: { allow: [" get_* ", "list_*", "get_*"], deny: ["delete_*"] } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json().allow, ["get_*", "list_*"], "trimmed and de-duplicated");
+    assert.match(sb.secrets(), /SIMPLEMDM_TOOL_ALLOWLIST="get_\*,list_\*"/);
+    assert.match(sb.secrets(), /SIMPLEMDM_TOOL_DENYLIST="delete_\*"/);
+    assert.match(sb.calls(), /secrets import -a test-app/);
+    const again = (await call("GET", "/api/tools")).json();
+    assert.equal(again.source, "saved");
+    assert.deepEqual(again.deny, ["delete_*"]);
+  } finally { await admin.close(); }
+});
+
+test("tools: rejects invalid patterns and shapes", async () => {
+  const { admin, call } = await start();
+  try {
+    for (const bad of ["has space", 'quo"te', "semi;colon", "new\nline", "x".repeat(81), "", "UPPER"]) {
+      assert.equal((await call("PUT", "/api/tools", { body: { allow: [bad], deny: [] } })).status, 400, `rejects ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: "get_*", deny: [] } })).status, 400);
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: Array.from({ length: 301 }, (_, i) => `t${i}`), deny: [] } })).status, 400);
+  } finally { await admin.close(); }
+});
+
+test("tools: an empty allow list unsets the secret; an empty deny list overrides the fly.toml default", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] } })).status, 200);
+    assert.match(sb.calls(), /secrets unset -a test-app SIMPLEMDM_TOOL_ALLOWLIST/);
+    assert.match(sb.secrets(), /SIMPLEMDM_TOOL_DENYLIST="__none__"/, "placeholder keeps the toml default from coming back");
+    assert.deepEqual((await call("GET", "/api/tools")).json().deny, [], "page shows it as empty");
+  } finally { await admin.close(); }
+});
+
+test("tools: a failed apply leaves the saved lists unchanged", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    await call("PUT", "/api/tools", { body: { allow: ["get_*"], deny: [] } });
+    process.env.FAKE_FAIL = "1";
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: ["list_*"], deny: ["x_*"] } })).status, 502);
+    const now = (await call("GET", "/api/tools")).json();
+    assert.deepEqual(now.allow, ["get_*"]);
+    assert.ok(!readFileSync(sb.toolLists, "utf8").includes("list_*"));
+  } finally { await admin.close(); }
+});
+
+test("tools: reset removes the saved lists and unsets both secrets", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    await call("PUT", "/api/tools", { body: { allow: ["get_*"], deny: ["x_*"] } });
+    assert.equal((await call("DELETE", "/api/tools")).status, 200);
+    assert.match(sb.calls(), /secrets unset -a test-app SIMPLEMDM_TOOL_ALLOWLIST SIMPLEMDM_TOOL_DENYLIST/);
+    assert.equal((await call("GET", "/api/tools")).json().source, "fly.toml");
+    assert.ok(!existsSync(sb.toolLists));
+  } finally { await admin.close(); }
+});
+
+test("tools: write endpoints keep the same origin and content-type protection", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] }, headers: { origin: "https://evil.example.com" } })).status, 403);
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] }, json: false })).status, 415);
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] }, key: "" })).status, 401);
+  } finally { await admin.close(); }
 });

@@ -40,6 +40,20 @@
       <button id="hide-reveal" type="button">Hide</button>
     </section>
 
+    <section aria-labelledby="tools-h">
+      <h2 id="tools-h">Tool access</h2>
+      <p class="muted">One tool name or pattern per line; <code>*</code> matches anything (for example <code>get_*</code>). An empty allow list exposes every tool except the ones denied. Saving applies the lists to Fly and restarts the app.</p>
+      <p id="tools-source" class="muted"></p>
+      <form id="tools-form" autocomplete="off">
+        <label for="allow-list">Allow (only these)</label>
+        <textarea id="allow-list" rows="6" spellcheck="false"></textarea>
+        <label for="deny-list">Deny (never these)</label>
+        <textarea id="deny-list" rows="6" spellcheck="false"></textarea>
+        <button type="submit">Save and apply</button>
+        <button id="reset-tools" type="button" class="danger">Reset to fly.toml defaults</button>
+      </form>
+    </section>
+
     <section aria-labelledby="logs-h">
       <h2 id="logs-h">Recent logs</h2>
       <button id="refresh-logs" type="button">Refresh</button>

@@ -261,15 +261,23 @@ scripts/fly-users.sh remove alice   # revoke
 FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
 ```
 
-It lists people, creates and revokes tokens, reveals a person's connect details, and shows the
-app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
+It lists people, creates and revokes tokens, reveals a person's connect details, edits the tool
+allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 carries a random per-launch key (open that exact URL; the page removes the key from the address
 bar); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
 (`ADMIN_UI_IDLE_MINUTES`). Anyone who has the printed URL can manage tokens while it runs, so do
-not share it. It never reads or changes your SimpleMDM API key. Editing the tool allow and deny
-lists is not in this page yet; change those in `fly.toml` or with `fly secrets`.
+not share it. It never reads or changes your SimpleMDM API key.
+
+**Tool access.** The page pre-fills the allow and deny lists from `fly.toml`. Saving stores your
+lists in `reports/fly-tool-lists.json` (gitignored) and applies them to Fly as the secrets
+`SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST`. Fly documents that secrets override
+`[env]` values with the same name, so yours win over `fly.toml`. Note the default deny list hides
+the report tools that write files: if you replace it, keep those names unless you want them
+exposed. An empty deny list overrides the default with a placeholder that matches no tool.
+"Reset" removes your lists and the secrets, so `fly.toml` applies again. A pattern that matches no
+tool is accepted; the server logs "patterns matching nothing" at startup, which shows in Recent logs.
 
 Each change restarts the app, which ends live sessions; clients reconnect. You can use `MCP_HTTP_TOKEN` and
 `MCP_HTTP_TOKENS` together; the shared one appears as the name `default`.

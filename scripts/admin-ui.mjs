@@ -6,18 +6,25 @@
 // Serves a small page on 127.0.0.1 (random port) and prints a URL containing a per-launch key.
 // It manages per-person MCP tokens through the same registry file as scripts/fly-users.sh
 // (reports/fly-users.txt) and applies them to Fly with `fly secrets import` over stdin.
-// It never touches the SimpleMDM API key. Exits after 30 minutes idle.
+// It also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
+// Fly secrets, which override fly.toml). It never touches the SimpleMDM API key.
+// Exits after 30 minutes idle.
 //
 // Optional: FLY_BIN, FLY_USERS_FILE, ADMIN_UI_PORT, ADMIN_UI_IDLE_MINUTES.
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
+const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
+const MAX_TOOL_PATTERNS = 300;
+const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
+const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
+const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
 const MAX_BODY_BYTES = 4096;
 const LOG_LINES = 200;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
@@ -66,6 +73,26 @@ function writeRegistry(path, entries) {
   chmodSync(path, 0o600);
 }
 
+function readTomlDefaults(path) {
+  const defaults = { allow: [], deny: [] };
+  if (!path || !existsSync(path)) return defaults;
+  const text = readFileSync(path, "utf8");
+  for (const [key, variable] of [["allow", ALLOW_VAR], ["deny", DENY_VAR]]) {
+    const match = new RegExp(`^\\s*${variable}\\s*=\\s*"([^"]*)"`, "m").exec(text);
+    if (match) defaults[key] = match[1].split(",").map(x => x.trim()).filter(Boolean);
+  }
+  return defaults;
+}
+
+function normalizePatterns(value, label) {
+  if (!Array.isArray(value)) throw Object.assign(new Error(`${label} must be a list.`), { status: 400 });
+  const cleaned = [...new Set(value.map(v => (typeof v === "string" ? v.trim() : v)))];
+  if (cleaned.length > MAX_TOOL_PATTERNS) throw Object.assign(new Error(`${label}: at most ${MAX_TOOL_PATTERNS} entries.`), { status: 400 });
+  const bad = cleaned.find(v => typeof v !== "string" || !TOOL_PATTERN.test(v));
+  if (bad !== undefined) throw Object.assign(new Error(`${label}: "${String(bad).slice(0, 40)}" is not a valid tool name or pattern (lowercase letters, digits, _ and *, max 80).`), { status: 400 });
+  return cleaned;
+}
+
 function readBody(req) {
   return new Promise((resolveBody, reject) => {
     let size = 0;
@@ -89,7 +116,7 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, key, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", key, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   let queue = Promise.resolve();
   const serialized = task => {
     const next = queue.then(task, task);
@@ -144,6 +171,59 @@ export function createAdminServer({ app, flyBin = "fly", registry, key, idleMs =
       return { status: 200, body: { removed: name } };
     });
 
+  const currentTools = () => {
+    const defaults = readTomlDefaults(flyToml);
+    if (!existsSync(toolLists)) return { allow: defaults.allow, deny: defaults.deny, source: "fly.toml", defaults };
+    const saved = JSON.parse(readFileSync(toolLists, "utf8"));
+    return { allow: saved.allow ?? [], deny: saved.deny ?? [], source: "saved", defaults };
+  };
+
+  const restoreTools = previous => {
+    if (previous === undefined) {
+      if (existsSync(toolLists)) unlinkSync(toolLists);
+    } else {
+      writeFileSync(toolLists, previous, { mode: 0o600 });
+    }
+  };
+
+  // Secrets override fly.toml [env] (documented by Fly), so saved lists are applied as secrets.
+  const applyTools = async lists => {
+    const defaults = readTomlDefaults(flyToml);
+    const imports = [];
+    const unsets = [];
+    if (lists.allow.length) imports.push(`${ALLOW_VAR}="${lists.allow.join(",")}"`); else unsets.push(ALLOW_VAR);
+    if (lists.deny.length) imports.push(`${DENY_VAR}="${lists.deny.join(",")}"`);
+    else if (defaults.deny.length) imports.push(`${DENY_VAR}="${NO_MATCH}"`);
+    else unsets.push(DENY_VAR);
+    if (imports.length && !(await runFly(flyBin, ["secrets", "import", "-a", app], `${imports.join("\n")}\n`)).ok) return false;
+    if (unsets.length && !(await runFly(flyBin, ["secrets", "unset", "-a", app, ...unsets])).ok) return false;
+    return true;
+  };
+
+  const saveTools = body =>
+    serialized(async () => {
+      const lists = { allow: normalizePatterns(body.allow, "Allow list"), deny: normalizePatterns(body.deny, "Deny list") };
+      const previous = existsSync(toolLists) ? readFileSync(toolLists, "utf8") : undefined;
+      mkdirSync(dirname(toolLists), { recursive: true });
+      writeFileSync(toolLists, JSON.stringify(lists, null, 2) + "\n", { mode: 0o600 });
+      if (!(await applyTools(lists))) {
+        restoreTools(previous);
+        return { status: 502, body: { error: "Fly rejected the update; the saved lists were not changed. Fly may be partly updated: save again to retry." } };
+      }
+      return { status: 200, body: currentTools() };
+    });
+
+  const resetTools = () =>
+    serialized(async () => {
+      const previous = existsSync(toolLists) ? readFileSync(toolLists, "utf8") : undefined;
+      restoreTools(undefined);
+      if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, ALLOW_VAR, DENY_VAR])).ok) {
+        restoreTools(previous);
+        return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
+      }
+      return { status: 200, body: currentTools() };
+    });
+
   async function api(req, url) {
     const path = url.pathname;
     if (req.method === "GET" && path === "/api/status") return { status: 200, body: { app, users: readRegistry(registry).map(e => e.name) } };
@@ -152,6 +232,11 @@ export function createAdminServer({ app, flyBin = "fly", registry, key, idleMs =
       const result = await runFly(flyBin, ["logs", "-a", app, "--no-tail"]);
       if (!result.ok) return { status: 502, body: { error: "Could not read logs from Fly." } };
       return { status: 200, body: { lines: result.out.split("\n").filter(Boolean).slice(-LOG_LINES) } };
+    }
+    if (path === "/api/tools") {
+      if (req.method === "GET") return { status: 200, body: currentTools() };
+      if (req.method === "PUT") return saveTools(await readBody(req));
+      if (req.method === "DELETE") return resetTools();
     }
     if (req.method === "POST" && path === "/api/users") return addUser((await readBody(req)).name);
     const match = /^\/api\/users\/([^/]+)$/.exec(path);
@@ -187,7 +272,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, key, idleMs =
       if (req.method !== "GET") {
         const origin = req.headers.origin;
         if (origin && !hosts.some(h => origin === `http://${h}`)) return send(403, { error: "Cross-origin request refused." });
-        if (req.method === "POST" && !String(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "Content-Type must be application/json." });
+        if ((req.method === "POST" || req.method === "PUT") && !String(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "Content-Type must be application/json." });
       }
       const result = await api(req, url);
       return send(result.status, result.body);
@@ -233,6 +318,8 @@ async function main() {
     app,
     flyBin,
     registry: resolve(process.env.FLY_USERS_FILE ?? join("reports", "fly-users.txt")),
+    toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
+    flyToml: resolve("fly.toml"),
     key,
     idleMs,
     onIdle: async () => {
