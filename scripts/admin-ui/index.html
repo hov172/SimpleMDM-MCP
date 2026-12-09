@@ -97,6 +97,31 @@
       </form>
     </section>
 
+    <section class="card" aria-labelledby="limits-h">
+      <div class="card-head">
+        <h3 id="limits-h">Request limits</h3>
+        <span id="limits-source" class="chip"></span>
+      </div>
+      <p class="hint">Protects the app from floods and token guessing. A person over the limit gets a "too many requests" answer and can retry a minute later. <strong>0 turns a limit off.</strong></p>
+      <form id="limits-form" autocomplete="off">
+        <div class="two-col">
+          <div class="field">
+            <label for="limit-rate">Requests per minute <span class="muted">per person</span></label>
+            <input id="limit-rate" type="number" min="0" max="10000" step="1" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="limit-authfail">Failed sign-ins per minute <span class="muted">per address</span></label>
+            <input id="limit-authfail" type="number" min="0" max="10000" step="1" inputmode="numeric" />
+          </div>
+        </div>
+        <p id="limits-concurrency" class="hint"></p>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary">Save and apply</button>
+          <button id="reset-limits" type="button" class="btn btn-danger-ghost">Reset to defaults</button>
+        </div>
+      </form>
+    </section>
+
     <section class="card" aria-labelledby="key-h">
       <div class="card-head">
         <h3 id="key-h">SimpleMDM API key</h3>

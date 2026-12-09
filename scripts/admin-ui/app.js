@@ -154,6 +154,16 @@
     updateCounts();
   }
 
+  function renderLimits(limits) {
+    $("limit-rate").value = String(limits.rate);
+    $("limit-authfail").value = String(limits.authFail);
+    $("limits-source").textContent = limits.source === "saved" ? "Using your saved limits" : `Using defaults (${limits.defaults.rate} and ${limits.defaults.authFail})`;
+    const c = limits.concurrency;
+    $("limits-concurrency").textContent = c
+      ? `Per machine, set in fly.toml (change it there and redeploy): ${c.soft} requests at a time is the soft limit, ${c.hard} the hard limit.`
+      : "No concurrency limit is set in fly.toml.";
+  }
+
   function renderLogs(lines) {
     const box = $("logs");
     box.replaceChildren();
@@ -207,6 +217,20 @@
       toast("Reset to the fly.toml defaults.");
     }),
   );
+  $("limits-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      renderLimits(await api("PUT", "/api/limits", { rate: Number($("limit-rate").value), authFail: Number($("limit-authfail").value) }));
+      toast("Limits saved and applied. The app is restarting.");
+    });
+  });
+  $("reset-limits").addEventListener("click", () =>
+    guarded(async () => {
+      if (!(await askConfirm("Reset limits?", "Your saved limits are removed and the defaults apply again. The app restarts.", "Reset"))) return;
+      renderLimits(await api("DELETE", "/api/limits"));
+      toast("Limits reset to the defaults.");
+    }),
+  );
   $("key-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
@@ -237,6 +261,7 @@
       $("app-name").textContent = status.app;
       renderUsers(status.users);
       renderTools(await api("GET", "/api/tools"));
+      renderLimits(await api("GET", "/api/limits"));
       setStatus("ok", "Connected");
       await refreshLogs();
     } catch (error) {

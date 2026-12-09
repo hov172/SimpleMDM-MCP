@@ -12,6 +12,10 @@ const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const DEFAULT_NAME = "default";
 const AUTH_LOG_WINDOW_MS = 10_000;
+const RATE_WINDOW_MS = 60_000;
+const MAX_TRACKED_KEYS = 5_000;
+export const DEFAULT_RATE_LIMIT_PER_MIN = 120;
+export const DEFAULT_AUTH_FAIL_PER_MIN = 10;
 
 /** An error that maps to a specific HTTP status instead of a generic 500. */
 class HttpError extends Error {
@@ -105,6 +109,48 @@ export interface HttpLimits {
   readonly maxSessions?: number;
   readonly idleMs?: number;
   readonly sweepMs?: number;
+  /** Requests per minute per token name; 0 turns it off. */
+  readonly rateLimitPerMin?: number;
+  /** Failed bearer attempts per minute per source address before it is blocked; 0 turns it off. */
+  readonly authFailPerMin?: number;
+}
+
+/** Fixed-window counter with a bounded key set. Returns seconds to wait when over the limit, else 0. */
+class WindowCounter {
+  private readonly windows = new Map<string, { start: number; count: number }>();
+  constructor(private readonly limit: number) {}
+
+  private current(key: string, now: number): { start: number; count: number } {
+    let w = this.windows.get(key);
+    if (!w || now - w.start >= RATE_WINDOW_MS) {
+      if (!w && this.windows.size >= MAX_TRACKED_KEYS) this.windows.clear(); // bound memory under a flood of keys
+      w = { start: now, count: 0 };
+      this.windows.set(key, w);
+    }
+    return w;
+  }
+
+  /** Count one event; returns retry-after seconds if this one is over the limit. */
+  hit(key: string, now = Date.now()): number {
+    if (this.limit <= 0) return 0;
+    const w = this.current(key, now);
+    w.count++;
+    return w.count > this.limit ? Math.ceil((w.start + RATE_WINDOW_MS - now) / 1000) : 0;
+  }
+
+  /** Retry-after seconds if the key is already over the limit, without counting. */
+  blocked(key: string, now = Date.now()): number {
+    if (this.limit <= 0) return 0;
+    const w = this.windows.get(key);
+    if (!w || now - w.start >= RATE_WINDOW_MS) return 0;
+    return w.count >= this.limit ? Math.ceil((w.start + RATE_WINDOW_MS - now) / 1000) : 0;
+  }
+}
+
+/** Parse a non-negative whole-number env value, falling back when unset or invalid. */
+export function limitFromEnv(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
 export function startHttpServer(
@@ -118,6 +164,16 @@ export function startHttpServer(
   const idleMs = limits.idleMs ?? SESSION_IDLE_MS;
   const sweepMs = limits.sweepMs ?? SWEEP_INTERVAL_MS;
   const sessions = new Map<string, Session>();
+  const rate = new WindowCounter(limits.rateLimitPerMin ?? DEFAULT_RATE_LIMIT_PER_MIN);
+  const failedAuth = new WindowCounter(limits.authFailPerMin ?? DEFAULT_AUTH_FAIL_PER_MIN);
+  const sourceOf = (req: IncomingMessage): string => {
+    const hint = String(req.headers["fly-client-ip"] ?? "");
+    return /^[0-9a-f:.]{3,45}$/i.test(hint) ? hint : "unknown";
+  };
+  const tooMany = (res: ServerResponse, seconds: number): void => {
+    res.setHeader("retry-after", String(Math.max(1, seconds)));
+    send(res, 429, "too many requests");
+  };
   let authFailures = 0;
   let lastAuthReport = 0;
 
@@ -156,11 +212,17 @@ export function startHttpServer(
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
     if (path !== "/mcp") return send(res, 404, "not found");
+    const source = sourceOf(req);
+    const blockedFor = failedAuth.blocked(source);
+    if (blockedFor) return tooMany(res, blockedFor);
     const caller = authenticate(req.headers.authorization, tokens);
     if (!caller) {
       noteAuthFailure(req);
-      return send(res, 401, "unauthorized");
+      const wait = failedAuth.hit(source);
+      return wait ? tooMany(res, wait) : send(res, 401, "unauthorized");
     }
+    const overRate = rate.hit(caller);
+    if (overRate) return tooMany(res, overRate);
 
     const sessionId = req.headers["mcp-session-id"];
     if (typeof sessionId === "string") {

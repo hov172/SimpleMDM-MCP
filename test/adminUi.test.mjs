@@ -30,12 +30,12 @@ function sandbox() {
   writeFileSync(join(dir, "fly.toml"), '[env]\n  MCP_TRANSPORT = "http"\n  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,generate_report"\n');
   process.env.FAKE_DIR = dir;
   delete process.env.FAKE_FAIL;
-  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
+  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
 }
 
 async function start(opts = {}) {
   const sb = sandbox();
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, flyToml: sb.flyToml, key: KEY, ...opts });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, flyToml: sb.flyToml, key: KEY, ...opts });
   const { port } = await admin.listen(0);
   const call = (method, path, { headers = {}, body, key = KEY, host = `127.0.0.1:${port}`, json = true } = {}) =>
     new Promise((res, rej) => {
@@ -496,5 +496,36 @@ test("page responses carry cross-origin isolation headers", async () => {
     assert.equal(page.headers["cross-origin-opener-policy"], "same-origin");
     assert.equal(page.headers["cross-origin-resource-policy"], "same-origin");
     assert.match(page.headers["permissions-policy"], /camera=\(\)/);
+  } finally { await admin.close(); }
+});
+
+test("limits: defaults, save and apply as secrets, validation, reset", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(sb.flyToml, 'app = "x"\n[http_service]\n  [http_service.concurrency]\n    type = "requests"\n    soft_limit = 20\n    hard_limit = 25\n');
+    const first = (await call("GET", "/api/limits")).json();
+    assert.equal(first.source, "defaults");
+    assert.equal(first.rate, 120);
+    assert.equal(first.authFail, 10);
+    assert.deepEqual(first.concurrency, { type: "requests", soft: 20, hard: 25 }, "fly.toml concurrency is shown read-only");
+    for (const bad of [{ rate: -1, authFail: 5 }, { rate: 1.5, authFail: 5 }, { rate: "9", authFail: 5 }, { rate: 99999, authFail: 5 }, { rate: 5 }]) {
+      assert.equal((await call("PUT", "/api/limits", { body: bad })).status, 400, JSON.stringify(bad));
+    }
+    const saved = await call("PUT", "/api/limits", { body: { rate: 60, authFail: 5 } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json().source, "saved");
+    assert.match(sb.secrets(), /MCP_HTTP_RATE_LIMIT="60"/);
+    assert.match(sb.secrets(), /MCP_HTTP_AUTH_FAIL_LIMIT="5"/);
+    assert.equal((await call("DELETE", "/api/limits")).json().source, "defaults");
+    assert.match(sb.calls(), /secrets unset .*MCP_HTTP_RATE_LIMIT/);
+  } finally { await admin.close(); }
+});
+
+test("limits: a Fly failure rolls back the saved file", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_FAIL = "1";
+    assert.equal((await call("PUT", "/api/limits", { body: { rate: 60, authFail: 5 } })).status, 502);
+    assert.ok(!existsSync(sb.limits));
   } finally { await admin.close(); }
 });
