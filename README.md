@@ -595,6 +595,21 @@ Start with read-only. Add write permissions only if you need them, and only for 
 
 ---
 
+## Run it remotely on Fly.io
+
+The server can also run as a bearer-token-protected remote service, so several people can
+connect from Claude Code, Claude Desktop, Codex or any client that supports remote MCP. One
+command sets everything up (needs a Fly account and a read-only SimpleMDM key):
+
+```bash
+scripts/fly-setup.sh --app <your-unique-app-name>          # macOS / Linux
+.\scripts\fly-setup.ps1 -App <your-unique-app-name>        # Windows PowerShell
+```
+
+See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths)
+and [`docs/fly-connect.md`](docs/fly-connect.md) (client setup for every platform).
+Remote callers cannot request device secrets, and tokens are per person and revocable.
+
 ## Environment variables
 
 | Variable | Required | Default | Description |

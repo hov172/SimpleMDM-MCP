@@ -9,6 +9,90 @@ over the internet with a bearer token. For the person *connecting*, see
 > Keep the SimpleMDM key read-only, use a long random token, and share the token
 > only with people who may see that data.
 
+## Choose your setup path
+
+| Path | Best for | You need |
+|---|---|---|
+| **A. One command** (recommended) | Anyone with a terminal | A Fly account, your read-only SimpleMDM key, bash or PowerShell |
+| **B. Manual, step by step** | Learning each step, or custom setups | The same, plus patience: steps 1-8 below |
+| **C. Online (browser + GitHub Actions)** | Repeat deploys from GitHub after the app exists | A GitHub fork, a Fly deploy token; first setup still needs A or B |
+
+### A. One command
+
+macOS / Linux (bash):
+
+```bash
+git clone https://github.com/hov172/SimpleMDM-MCP.git && cd SimpleMDM-MCP
+scripts/fly-setup.sh --app <your-unique-app-name>
+```
+
+Windows (PowerShell; if scripts are blocked run `Set-ExecutionPolicy -Scope Process Bypass` first):
+
+```powershell
+git clone https://github.com/hov172/SimpleMDM-MCP.git; cd SimpleMDM-MCP
+.\scripts\fly-setup.ps1 -App <your-unique-app-name>
+```
+
+It asks for your SimpleMDM API key with the input hidden. Typing the key into the command
+(`SIMPLEMDM_API_KEY=... scripts/fly-setup.sh`) also works but leaves it in your shell history.
+Options: `--org <slug>` (default `personal`; see `fly orgs list`), `--region <code>` (default
+`iad`; see `fly platform regions`), `--yes` to skip the confirmation.
+
+What it does, in order: checks `flyctl` (tells you how to install it if missing) and your Fly
+login (opens the browser login if needed), validates the SimpleMDM key against the SimpleMDM
+API, creates the app, generates a 64-character bearer token, stores the key and token as Fly
+secrets through stdin (they never appear on a command line), deploys, then checks `/healthz`,
+that `/mcp` refuses a request without a token, and that your token works. The token is saved to
+`reports/fly-<app>-token.txt` (gitignored, owner-only). **The script never prints the token or
+your key.** Copy the token into a password manager.
+
+It finishes by printing the connect commands for Claude Code, Codex and Claude Desktop.
+Fly may ask you to add a card before the first deploy, or when the starter credit runs out;
+that is done in the browser at `https://fly.io/dashboard/<org>/billing`.
+
+After it finishes:
+
+1. **Connect your clients:** see "Connect your clients" below.
+2. **Give each person their own token:** `FLY_APP=<app> scripts/fly-users.sh add <name>`
+   (PowerShell: `$env:FLY_APP='<app>'; .\scripts\fly-users.ps1 add <name>`).
+3. **Add a spend alert** (whole dollars, minimum $1): `fly billing alert set 5 -o <org>`.
+
+### B. Manual, step by step
+
+The numbered steps below are the same setup, one command at a time.
+
+### C. Online (browser + GitHub Actions)
+
+Fly's documentation (as of this writing) describes the CLI and a GitHub Actions workflow; it
+does not describe launching an app, entering secrets, or reading logs from the web dashboard
+alone, so this guide does not invent those steps. What is genuinely browser-only:
+
+| Task | Where |
+|---|---|
+| Create a Fly account | https://fly.io/app/sign-up |
+| Add a card, see usage and invoices | `https://fly.io/dashboard/<org>/billing` |
+| See the app, its machines and monitoring | `https://fly.io/apps/<app>/monitoring` |
+| Store the deploy token and app name | Your fork on github.com: Settings > Secrets and variables > Actions |
+| Run a deploy | Your fork: Actions tab > Deploy to Fly.io > Run workflow |
+
+What still needs a terminal (once): creating the app and its secrets (path A, or steps 5-7 of
+path B) and minting a deploy token with `fly tokens create deploy -a <app>`. If you prefer a
+browser-based terminal, GitHub Codespaces on your fork can run path A (untested here).
+
+To deploy from GitHub after the app exists:
+
+1. Mint a token limited to the app: `fly tokens create deploy -a <your-app>`.
+2. In your fork: Settings > Secrets and variables > Actions. Add the secret `FLY_API_TOKEN`
+   (the token) and the variable `FLY_APP` (your app name).
+3. Copy `examples/fly-deploy.workflow.yml` to `.github/workflows/fly-deploy.yml`, commit it.
+4. Actions tab > **Deploy to Fly.io** > **Run workflow**. The workflow only runs on demand until
+   you uncomment its `push` trigger.
+
+If the Fly dashboard offers its own launch or secrets screens when you read this, the values
+it needs are the same: an app name unique across Fly, internal port **8080**, and the secrets
+`SIMPLEMDM_API_KEY` and `MCP_HTTP_TOKEN` (at least 32 characters), plus the `[env]` block from
+`fly.toml`.
+
 ## How it works
 
 - `MCP_TRANSPORT=http` makes the server listen on `PORT` (default 8080) instead of stdio.
@@ -220,6 +304,36 @@ $body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersio
 
 Then connect a real client and ask a question that calls SimpleMDM (see
 [fly-connect.md](./fly-connect.md)). This confirms the API key works from Fly.
+
+## Configuration reference
+
+Set secrets with `fly secrets set` (they restart the app). Plain settings live in the `[env]`
+block of `fly.toml` and take effect on the next `fly deploy`.
+
+| Setting | Where | Meaning |
+|---|---|---|
+| `SIMPLEMDM_API_KEY` | secret | Your SimpleMDM key. Use a read-only key. |
+| `MCP_HTTP_TOKEN` | secret | One shared bearer token (min 32 chars); appears in logs as `default`. |
+| `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Manage with `scripts/fly-users.sh` or `.ps1`. |
+| `MCP_TRANSPORT` | `fly.toml` | Must be `http` for Fly. Already set. |
+| `PORT` | `fly.toml` | Must match `internal_port` (8080). Already set. |
+| `SIMPLEMDM_TOOL_ALLOWLIST` | `fly.toml` or secret | Only expose these tools (names or `*` globs). |
+| `SIMPLEMDM_TOOL_DENYLIST` | `fly.toml` | Hide these tools. Pre-set to hide the report tools that write files. |
+
+## Connect your clients
+
+Use the URL `https://<your-app>.fly.dev/mcp` and a token from `reports/fly-<app>-token.txt` (or
+a per-person token). Full per-client steps, including Windows and Linux, are in
+[fly-connect.md](./fly-connect.md):
+
+| Client | Short version |
+|---|---|
+| **Claude Code** | `claude mcp add --scope user --transport http simplemdm-fly <URL> --header "Authorization: Bearer <TOKEN>"` |
+| **Claude Desktop** | Settings > Connectors > Add custom connector; sign-in method **API key**, send as **Authorization: Bearer** |
+| **Codex** | `export SIMPLEMDM_FLY_TOKEN=<TOKEN>` then `codex mcp add simplemdm-fly --url <URL> --bearer-token-env-var SIMPLEMDM_FLY_TOKEN` |
+| **Anything else** | Streamable HTTP, header `Authorization: Bearer <TOKEN>`; stdio-only clients use `npx mcp-remote` |
+
+Then ask: "How many devices are enrolled in SimpleMDM?"
 
 ## Operations
 

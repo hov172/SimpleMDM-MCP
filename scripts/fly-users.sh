@@ -34,7 +34,8 @@ token_for() { grep -m1 "^$1:" "$REG" | cut -d: -f2-; }
 
 apply() {
   if [[ -s "$REG" ]]; then
-    "$FLY" secrets set -a "$APP" "MCP_HTTP_TOKENS=$(paste -sd, "$REG")" >/dev/null
+    # via stdin so tokens never appear in the process list
+    printf 'MCP_HTTP_TOKENS="%s"\n' "$(paste -sd, "$REG")" | "$FLY" secrets import -a "$APP" >/dev/null
     echo "Applied $(wc -l < "$REG" | tr -d ' ') token(s) to $APP (app restarted)."
   else
     "$FLY" secrets unset -a "$APP" MCP_HTTP_TOKENS >/dev/null

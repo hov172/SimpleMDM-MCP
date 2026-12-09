@@ -1,0 +1,38 @@
+# Deploy simplemdm-mcp to Fly.io from GitHub (the "online" route).
+#
+# This is an EXAMPLE, not an active workflow. To use it in YOUR fork:
+#   1. The Fly app must already exist and have its secrets set. Create it once with
+#      scripts/fly-setup.sh (or .ps1), or follow docs/fly-deploy.md steps 5-7. Secrets
+#      (SIMPLEMDM_API_KEY, MCP_HTTP_TOKEN) are stored in Fly, not in GitHub.
+#   2. Create a deploy token limited to that app:   fly tokens create deploy -a <your-app>
+#   3. In your fork on github.com: Settings > Secrets and variables > Actions
+#        - Secrets tab:    New repository secret  FLY_API_TOKEN = <the token from step 2>
+#        - Variables tab:  New repository variable  FLY_APP     = <your-app>
+#   4. Copy this file to .github/workflows/fly-deploy.yml in your fork and commit it.
+#   5. Run it: Actions tab > "Deploy to Fly.io" > Run workflow. (Uncomment the push trigger
+#      below to deploy on every push to main instead.)
+#
+# Fly documents this pattern: https://docs.fly.io/launch/continuous-deployment-with-github-actions
+# Pin action versions to commit SHAs if your organization requires it.
+name: Deploy to Fly.io
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - name: Deploy
+        run: flyctl deploy --remote-only -a "$FLY_APP" --ha=false
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ vars.FLY_APP }}
