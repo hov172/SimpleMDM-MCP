@@ -38,6 +38,23 @@
     return data;
   }
 
+  // Shows that a change is being applied to Fly (it takes a few seconds), and refuses a second
+  // submit while one is running. The status pill shows the label until the change finishes.
+  let busy = false;
+  async function working(label, task) {
+    if (busy) return undefined;
+    busy = true;
+    document.body.setAttribute("aria-busy", "true");
+    setStatus("busy", label);
+    try {
+      return await task();
+    } finally {
+      busy = false;
+      document.body.removeAttribute("aria-busy");
+      setStatus("ok", "Connected");
+    }
+  }
+
   async function guarded(task) {
     try {
       toast("");
@@ -167,7 +184,7 @@
       remove.addEventListener("click", () =>
         guarded(async () => {
           if (!(await askConfirm(`Revoke ${name}?`, "Their client stops working and the app restarts, ending live sessions.", "Revoke"))) return;
-          await api("DELETE", `/api/users/${encodeURIComponent(name)}`);
+          await working("Revoking and applying to Fly…", () => api("DELETE", `/api/users/${encodeURIComponent(name)}`));
           hideReveal();
           await refreshUsers();
           toast(`${name} revoked.`);
@@ -184,7 +201,7 @@
   let knownUsers = "";
   const remember = names => (knownUsers = names.join("\n"));
   async function pollUsers() {
-    if (document.hidden || !key) return;
+    if (document.hidden || !key || busy) return;
     try {
       const { users } = await api("GET", "/api/users");
       if (users.join("\n") === knownUsers) return;
@@ -262,7 +279,7 @@
     event.preventDefault();
     guarded(async () => {
       const input = $("new-name");
-      reveal(await api("POST", "/api/users", { name: input.value.trim() }));
+      reveal(await working("Creating token and applying to Fly…", () => api("POST", "/api/users", { name: input.value.trim() })));
       input.value = "";
       await refreshUsers();
       toast("Token created and applied.");
@@ -271,28 +288,28 @@
   $("tools-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
-      renderTools(await api("PUT", "/api/tools", { allow: toLines($("allow-list").value), deny: toLines($("deny-list").value) }));
+      renderTools(await working("Saving tool lists and applying to Fly…", () => api("PUT", "/api/tools", { allow: toLines($("allow-list").value), deny: toLines($("deny-list").value) })));
       toast("Tool lists saved and applied. The app is restarting.");
     });
   });
   $("reset-tools").addEventListener("click", () =>
     guarded(async () => {
       if (!(await askConfirm("Reset tool access?", "Your saved lists are removed and the fly.toml defaults apply again. The app restarts.", "Reset"))) return;
-      renderTools(await api("DELETE", "/api/tools"));
+      renderTools(await working("Saving tool lists and applying to Fly…", () => api("DELETE", "/api/tools")));
       toast("Reset to the fly.toml defaults.");
     }),
   );
   $("limits-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
-      renderLimits(await api("PUT", "/api/limits", { rate: Number($("limit-rate").value), authFail: Number($("limit-authfail").value) }));
+      renderLimits(await working("Saving limits and applying to Fly…", () => api("PUT", "/api/limits", { rate: Number($("limit-rate").value), authFail: Number($("limit-authfail").value) })));
       toast("Limits saved and applied. The app is restarting.");
     });
   });
   $("reset-limits").addEventListener("click", () =>
     guarded(async () => {
       if (!(await askConfirm("Reset limits?", "Your saved limits are removed and the defaults apply again. The app restarts.", "Reset"))) return;
-      renderLimits(await api("DELETE", "/api/limits"));
+      renderLimits(await working("Saving limits and applying to Fly…", () => api("DELETE", "/api/limits")));
       toast("Limits reset to the defaults.");
     }),
   );
@@ -303,7 +320,7 @@
       const candidate = input.value.trim();
       input.value = ""; // clear immediately; the key is not kept in the page
       if (!(await askConfirm("Replace the SimpleMDM API key?", "The key is checked with SimpleMDM, then applied to Fly. The app restarts and live sessions end.", "Replace key"))) return;
-      await api("PUT", "/api/key", { key: candidate });
+      await working("Replacing API key and applying to Fly…", () => api("PUT", "/api/key", { key: candidate }));
       $("key-status").textContent = "Replaced just now";
       toast("API key replaced. The app is restarting.");
     });
