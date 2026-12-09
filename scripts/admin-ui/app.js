@@ -135,11 +135,12 @@
     "claude-code": d => d.command,
     "claude-desktop": d =>
       [
-        "Claude Desktop > Settings > Connectors > Add > Add custom connector",
-        `URL: ${d.url}`,
-        "Sign-in method: API key",
-        `Key: ${d.token}`,
-        "Send as: Authorization: Bearer   (paste only the token)",
+        "In Claude Desktop: Settings > Connectors > Add > Add custom connector",
+        `1. URL: ${d.url}`,
+        "2. Sign-in method: choose API key",
+        `3. Key: paste only this token: ${d.token}`,
+        "4. Send as: choose Authorization: Bearer from the menu (it adds the word Bearer for you)",
+        "Paste these into the connector form only, never into a chat.",
       ].join("\n"),
     "claude-desktop-bridge": d =>
       JSON.stringify({ mcpServers: { "simplemdm-fly": { command: "npx", args: ["-y", "mcp-remote", d.url, "--header", "Authorization:${AUTH_HEADER}"], env: { AUTH_HEADER: `Bearer ${d.token}` } } } }, null, 2),
