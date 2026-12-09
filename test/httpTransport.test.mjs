@@ -201,14 +201,26 @@ test("rate limit 0 turns it off", async () => {
   });
 });
 
-test("repeated failed auth from one source is throttled with 429, even for a later correct token", async () => {
+test("repeated failed auth from one source is throttled with 429, but a correct token always works", async () => {
   await withServer({ authFailPerMin: 3 }, async base => {
     const wrong = "w".repeat(40);
     const send = token => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "fly-client-ip": "203.0.113.9" }, body: JSON.stringify(INIT) });
     for (let i = 0; i < 3; i++) assert.equal((await send(wrong)).status, 401);
     assert.equal((await send(wrong)).status, 429);
-    assert.equal((await send(ALICE)).status, 429, "blocked source stays blocked for the window");
+    assert.equal((await send(ALICE)).status, 200, "a valid token is never locked out, so a forged address cannot frame a real user");
     const other = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${ALICE}`, "content-type": "application/json", accept: "application/json, text/event-stream", "fly-client-ip": "203.0.113.10" }, body: JSON.stringify(INIT) });
     assert.equal(other.status, 200, "another source is fine");
+  });
+});
+
+test("rotating forged source addresses cannot dodge the throttle: a global failure budget applies, and valid tokens still pass", async () => {
+  await withServer({ authFailPerMin: 3 }, async base => {
+    const wrong = "w".repeat(40);
+    const send = (token, ip) => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "fly-client-ip": ip }, body: JSON.stringify(INIT) });
+    const statuses = [];
+    for (let i = 1; i <= 32; i++) statuses.push((await send(wrong, `198.51.100.${i}`)).status);
+    assert.equal(statuses[0], 401);
+    assert.equal(statuses.at(-1), 429, "every address was new, yet the global budget ran out");
+    assert.equal((await send(ALICE, "198.51.100.200")).status, 200, "valid tokens are unaffected by the flood");
   });
 });

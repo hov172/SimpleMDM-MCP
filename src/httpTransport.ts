@@ -13,6 +13,7 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const DEFAULT_NAME = "default";
 const AUTH_LOG_WINDOW_MS = 10_000;
 const RATE_WINDOW_MS = 60_000;
+const GLOBAL_FAIL_FACTOR = 10;
 const MAX_TRACKED_KEYS = 5_000;
 export const DEFAULT_RATE_LIMIT_PER_MIN = 120;
 export const DEFAULT_AUTH_FAIL_PER_MIN = 10;
@@ -137,14 +138,6 @@ class WindowCounter {
     w.count++;
     return w.count > this.limit ? Math.ceil((w.start + RATE_WINDOW_MS - now) / 1000) : 0;
   }
-
-  /** Retry-after seconds if the key is already over the limit, without counting. */
-  blocked(key: string, now = Date.now()): number {
-    if (this.limit <= 0) return 0;
-    const w = this.windows.get(key);
-    if (!w || now - w.start >= RATE_WINDOW_MS) return 0;
-    return w.count >= this.limit ? Math.ceil((w.start + RATE_WINDOW_MS - now) / 1000) : 0;
-  }
 }
 
 /** Parse a non-negative whole-number env value, falling back when unset or invalid. */
@@ -165,7 +158,11 @@ export function startHttpServer(
   const sweepMs = limits.sweepMs ?? SWEEP_INTERVAL_MS;
   const sessions = new Map<string, Session>();
   const rate = new WindowCounter(limits.rateLimitPerMin ?? DEFAULT_RATE_LIMIT_PER_MIN);
-  const failedAuth = new WindowCounter(limits.authFailPerMin ?? DEFAULT_AUTH_FAIL_PER_MIN);
+  const failedPerSource = limits.authFailPerMin ?? DEFAULT_AUTH_FAIL_PER_MIN;
+  const failedAuth = new WindowCounter(failedPerSource);
+  // Fly does not document whether it overwrites a client-supplied Fly-Client-IP, so the per-source
+  // key may be forged. This global budget backstops that: rotating fake addresses still runs out.
+  const failedAuthAll = new WindowCounter(failedPerSource * GLOBAL_FAIL_FACTOR);
   const sourceOf = (req: IncomingMessage): string => {
     const hint = String(req.headers["fly-client-ip"] ?? "");
     return /^[0-9a-f:.]{3,45}$/i.test(hint) ? hint : "unknown";
@@ -212,13 +209,12 @@ export function startHttpServer(
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
     if (path !== "/mcp") return send(res, 404, "not found");
-    const source = sourceOf(req);
-    const blockedFor = failedAuth.blocked(source);
-    if (blockedFor) return tooMany(res, blockedFor);
+    // A valid token is never throttled by failures, so a forged address or a flood of bad guesses
+    // cannot lock a real person out. Only wrong attempts are counted and answered with 429.
     const caller = authenticate(req.headers.authorization, tokens);
     if (!caller) {
       noteAuthFailure(req);
-      const wait = failedAuth.hit(source);
+      const wait = Math.max(failedAuth.hit(sourceOf(req)), failedAuthAll.hit("all"));
       return wait ? tooMany(res, wait) : send(res, 401, "unauthorized");
     }
     const overRate = rate.hit(caller);
