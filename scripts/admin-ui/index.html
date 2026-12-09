@@ -148,6 +148,19 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+  <dialog id="pin-dialog" class="dialog" aria-labelledby="pin-title">
+    <form id="pin-form" autocomplete="off">
+      <h3 id="pin-title">Enter the PIN</h3>
+      <p id="pin-text">Type the 6-digit PIN printed in the terminal.</p>
+      <div class="field">
+        <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required aria-label="PIN" />
+      </div>
+      <div class="actions end">
+        <button type="submit" class="btn btn-primary">Open</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm" class="dialog" aria-labelledby="confirm-title">
     <h3 id="confirm-title">Are you sure?</h3>
     <p id="confirm-text"></p>

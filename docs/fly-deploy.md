@@ -263,7 +263,7 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 It lists people, creates and revokes tokens, sets request limits, reveals a person's connect details, edits the tool
 allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
-is a one-time link (it works once and for two minutes; the page swaps its code for a key held only
+is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle

@@ -14,7 +14,7 @@
 //
 // Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -34,6 +34,7 @@ const DEFAULT_RATE = 120;
 const DEFAULT_AUTH_FAIL = 10;
 const MAX_LIMIT = 10_000;
 const REGISTRY_LINE = /^([A-Za-z0-9_-]{1,32}):([0-9a-f]{64})$/;
+const MAX_PIN_TRIES = 3;
 const DEFAULT_BOOTSTRAP_TTL_MS = 2 * 60 * 1000;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const KEY_VAR = "SIMPLEMDM_API_KEY";
@@ -163,10 +164,11 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
   let codeDeadline = Infinity;
   let codeUsed = false;
+  let pinTries = 0;
   let queue = Promise.resolve();
   const serialized = task => {
     const next = queue.then(task, task);
@@ -386,7 +388,20 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     const body = await readBody(req);
     const given = typeof body.code === "string" ? body.code : "";
     const valid = !codeUsed && Date.now() <= codeDeadline && safeEqual(given, bootstrapCode);
-    if (!valid) return { status: 401, body: { error: "This link was already used or has expired. Start the admin UI again for a new one." } };
+    const expired = { status: 401, body: { error: "This link was already used or has expired. Start the admin UI again for a new one." } };
+    if (!valid) return expired;
+    if (bootstrapPin !== undefined) {
+      const pin = typeof body.pin === "string" ? body.pin : "";
+      if (!safeEqual(pin, bootstrapPin)) {
+        pinTries++;
+        audit(`wrong PIN entered (${pinTries} of ${MAX_PIN_TRIES})`); // the PIN itself is never logged
+        if (pinTries >= MAX_PIN_TRIES) {
+          codeUsed = true;
+          return expired;
+        }
+        return { status: 401, body: { error: "Wrong PIN.", attemptsLeft: MAX_PIN_TRIES - pinTries } };
+      }
+    }
     codeUsed = true;
     audit("admin page opened (one-time code used)");
     touch();
@@ -463,6 +478,7 @@ async function main() {
   }
   const key = randomBytes(24).toString("hex");
   const bootstrapCode = randomBytes(24).toString("hex");
+  const bootstrapPin = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const idleMs = Number(process.env.ADMIN_UI_IDLE_MINUTES ?? 30) * 60 * 1000;
   const admin = createAdminServer({
     app,
@@ -474,6 +490,7 @@ async function main() {
     apiUrl: process.env.SIMPLEMDM_API_URL ?? DEFAULT_API_URL,
     key,
     bootstrapCode,
+    bootstrapPin,
     idleMs,
     onIdle: async () => {
       console.log("Idle timeout reached; admin UI stopped.");
@@ -494,6 +511,7 @@ async function main() {
   }
   const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
   console.log(`Admin UI for ${app}: ${url}`);
+  console.log(`PIN: ${bootstrapPin}   (the page asks for it; three wrong tries burn the link)`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
   if (!process.argv.includes("--no-open")) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});
 }

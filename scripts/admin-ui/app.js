@@ -73,6 +73,46 @@
     });
   }
 
+  // Asks for the terminal PIN. The dialog cannot be dismissed; the page does nothing without it.
+  function askPin(message) {
+    const dialog = $("pin-dialog");
+    const input = $("pin-input");
+    $("pin-text").textContent = message;
+    input.value = "";
+    if (!dialog.open) dialog.showModal();
+    input.focus();
+    return new Promise(resolve => {
+      const onSubmit = event => {
+        event.preventDefault();
+        $("pin-form").removeEventListener("submit", onSubmit);
+        const pin = input.value;
+        input.value = "";
+        resolve(pin);
+      };
+      $("pin-form").addEventListener("submit", onSubmit);
+    });
+  }
+
+  async function signIn() {
+    $("pin-dialog").addEventListener("cancel", event => event.preventDefault());
+    let message = "Type the 6-digit PIN printed in the terminal.";
+    try {
+      for (;;) {
+        const pin = await askPin(message);
+        const response = await fetch("/api/exchange", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, pin }), credentials: "omit", cache: "no-store" });
+        const body = await response.json().catch(() => ({}));
+        if (response.ok) return body.key;
+        if (response.status === 401 && body.attemptsLeft > 0) {
+          message = `Wrong PIN. ${body.attemptsLeft} ${body.attemptsLeft === 1 ? "try" : "tries"} left.`;
+          continue;
+        }
+        throw new Error(body.error ?? "Could not open the admin session.");
+      }
+    } finally {
+      if ($("pin-dialog").open) $("pin-dialog").close();
+    }
+  }
+
   function reveal(details) {
     $("r-url").textContent = details.url;
     $("r-token").textContent = details.token;
@@ -253,10 +293,7 @@
   (async () => {
     try {
       if (!code) throw new Error("No link code. Open the link printed in the terminal.");
-      const swapped = await fetch("/api/exchange", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), credentials: "omit", cache: "no-store" });
-      const swappedBody = await swapped.json().catch(() => ({}));
-      if (!swapped.ok) throw new Error(swappedBody.error ?? "Could not open the admin session.");
-      key = swappedBody.key;
+      key = await signIn();
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
       renderUsers(status.users);
