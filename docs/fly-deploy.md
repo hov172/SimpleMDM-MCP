@@ -284,13 +284,13 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 It listens on port 47300 by default (`ADMIN_UI_PORT` overrides; if 47300 is busy and you did not
 set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries it writes under
-`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json`, `fly-admin-settings.json`
-(override paths with `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`, `FLY_LIMITS_FILE`,
-`FLY_ADMIN_SETTINGS_FILE`; `FLY_BIN` sets the `fly` program). Run it from the repo root so it
+`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json`, `fly-retention.json`,
+`fly-admin-settings.json` (override paths with `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`,
+`FLY_LIMITS_FILE`, `FLY_RETENTION_FILE`, `FLY_ADMIN_SETTINGS_FILE`; `FLY_BIN` sets the `fly` program). Run it from the repo root so it
 finds `fly.toml` and the default `reports/` folder.
 
 It lists people (and re-checks the list every 10 seconds while the tab is visible, so people added or removed with `fly-users.sh` appear without reloading), creates and revokes tokens, sets request limits, reveals a person's connect details (with a picker that fills in the setup steps for Claude Code, Claude Desktop (custom connector, or the older `mcp-remote` way), Codex or another client, plus Copy URL, Copy token and Copy all buttons), edits the tool
-allow and deny lists, replaces the API key, and shows the app's recent logs. While a change is applied to Fly the status pill shows what is happening, the page dims, and a second submit is ignored until it finishes. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
+allow and deny lists, replaces the API key, manages report storage (see below), and shows the app's recent logs. While a change is applied to Fly the status pill shows what is happening, the page dims, and a second submit is ignored until it finishes. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
@@ -417,6 +417,8 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `SIMPLEMDM_TOOL_DENYLIST` | `fly.toml` or secret | Hide these tools (names or `*` globs). Not set by default: all report tools are available. |
 | `MCP_PUBLIC_URL` | `fly.toml` or secret | Base URL used in download links. Defaults to `https://<app>.fly.dev` (Fly sets `FLY_APP_NAME`). |
 | `MCP_DOWNLOAD_TTL_SECONDS` | `fly.toml` or secret | How long a download link works: default 900 (15 minutes), allowed 60 to 3600. |
+| `MCP_REPORTS_MAX_AGE_DAYS` | secret | Delete run folders older than this many days. 0 (default) = off. Set from the admin page. |
+| `MCP_REPORTS_KEEP_LATEST` | secret | Always keep this many newest runs of each kind (1 to 100, default 3). Set from the admin page. |
 | `MCP_REPORTS_MIN_FREE_MB` | `fly.toml` or secret | Refuse a remote report run below this much free space on the volume. Default 100. |
 | `MCP_ARCHIVE_MAX_MB` | `fly.toml` or secret | Skip the `.tar.gz` archive for folders larger than this. Default 100. |
 | `MCP_REPORTS_DIR` | testing | Overrides the reports folder. Leave unset; on Fly it is `/app/reports`, the volume. |
@@ -445,11 +447,28 @@ How a person gets a file, whichever AI client they use:
 
 `list_report_files` shows what is on the volume and how much space is free. A remote run is refused
 when less than 100 MB is free (`MCP_REPORTS_MIN_FREE_MB`), so one caller cannot fill the disk and stop
-every report tool. Nothing deletes old reports for you: remove old folders with
-`fly ssh console -C "rm -rf /app/reports/<folder>"`, run by you. A run must use its own subfolder,
+every report tool. A run must use its own subfolder,
 not `reports/` itself, and the `.tar.gz` archive is skipped for folders over 100 MB
 (`MCP_ARCHIVE_MAX_MB`). If you turn a report tool off, the folders it created earlier stop being
 readable through `list_report_files` and `read_report_file` too.
+
+**Managing storage from the admin page.** The **Report storage** card (button **Check storage**, which
+wakes the machine if it is asleep) shows how full the volume is, lists the report folders newest first,
+and lets you open a folder (**Files**) and **Download** any file up to 20 MB to your computer, delete
+a folder (after a confirmation), or **Grow volume** (2 to 10 GB; a volume can grow but never shrink,
+and Fly bills by size). It works through `fly ssh` and `fly volumes`: folder and file names are checked
+against strict patterns and against what the machine itself listed before anything is fetched or
+deleted, deleting removes one named folder at a time, and downloads are checked against the listed
+size. Downloads go from Fly to your computer through the local page; they are not logged beyond the
+file name and size.
+
+**Automatic deletion.** The **Automatic deletion** card sets "delete folders older than N days" and
+"always keep the newest K of each kind" (stored as the secrets `MCP_REPORTS_MAX_AGE_DAYS` and
+`MCP_REPORTS_KEEP_LATEST`; saving restarts the app). The app applies it by itself whenever it wakes
+and before each new remote report run. It is off by default (0 days), only touches run folders named
+`<kind>-<date>` (for example `audit-2026-12-09`), never follows symlinks, and always keeps at least
+the newest run of each kind (default 3), so `run_report_diff` still has earlier runs to compare.
+Folders you create or name yourself are never deleted.
 
 **Who can see what.** Every person with a token can run these tools and read every file, including
 profile contents from `run_config_backup` (which can hold Wi-Fi passwords or certificates). Tool

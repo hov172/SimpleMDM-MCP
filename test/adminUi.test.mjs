@@ -21,6 +21,39 @@ if [ "$1 $2" = "secrets list" ]; then
   [ -n "$FAKE_SECRETS_LIST" ] && printf '%s\n' "$FAKE_SECRETS_LIST"
   exit 0
 fi
+if [ "$1 $2" = "volumes list" ]; then
+  [ -n "$FAKE_VOLUMES_FAIL" ] && { echo "boom" >&2; exit 1; }
+  if [ -n "$FAKE_NO_VOLUME" ]; then echo "[]"; exit 0; fi
+  echo '[{"id":"vol_x","name":"reports_data","state":"created","size_gb":1,"region":"iad"}]'; exit 0
+fi
+if [ "$1 $2" = "volumes extend" ]; then exit 0; fi
+if [ "$1 $2" = "ssh console" ]; then
+  [ -n "$FAKE_SSH_FAIL" ] && { echo "no machine" >&2; exit 1; }
+  if [ -n "$FAKE_ASLEEP" ] && [ ! -f "$FAKE_DIR/awake" ]; then echo "Error: app test-app has no started VMs." >&2; exit 1; fi
+  cmd=""; prev=""
+  for a in "$@"; do [ "$prev" = "-C" ] && cmd="$a"; prev="$a"; done
+  case "$cmd" in
+    *"find ."*)
+      [ -n "$FAKE_NO_FOLDER" ] && { echo "cd failed" >&2; exit 2; }
+      echo "Connecting to fdaa::2..."
+      [ -f "$FAKE_DIR/files" ] && cat "$FAKE_DIR/files"
+      exit 0 ;;
+    *base64*)
+      echo "Connecting to fdaa::2..."; echo BEGIN
+      printf 'hello,world\n' | base64 | tr -d '\n'; echo; echo END
+      exit 0 ;;
+    *"rm -rf"*)
+      name="\${cmd##*/app/reports/}"
+      echo "$name" >> "$FAKE_DIR/removed.log"
+      [ -f "$FAKE_DIR/folders" ] && awk -F'\t' -v n="$name" '$3 != n' "$FAKE_DIR/folders" > "$FAKE_DIR/folders.new" && mv "$FAKE_DIR/folders.new" "$FAKE_DIR/folders"
+      exit 0 ;;
+    *)
+      echo "Connecting to fdaa::2..."
+      printf '/dev/vdc 1000000 400000 600000 40%% /app/reports\n'
+      [ -f "$FAKE_DIR/folders" ] && cat "$FAKE_DIR/folders"
+      exit 0 ;;
+  esac
+fi
 if [ "$1" = "logs" ]; then
   if [ -n "$FAKE_ANSI" ]; then printf '\\033[2m2026-12-09\\033[0m app \\033[34minfo\\033[0m hello\\n'; exit 0; fi
   printf 'line one\\nline two\\n'; exit 0
@@ -38,19 +71,24 @@ function sandbox() {
   delete process.env.FAKE_FAIL;
   delete process.env.FAKE_LIST_FAIL;
   delete process.env.FAKE_SECRETS_LIST;
-  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), settings: join(dir, "reports", "fly-admin-settings.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
+  delete process.env.FAKE_ASLEEP;
+  delete process.env.FAKE_SSH_FAIL;
+  delete process.env.FAKE_VOLUMES_FAIL;
+  delete process.env.FAKE_NO_VOLUME;
+  delete process.env.FAKE_NO_FOLDER;
+  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), settings: join(dir, "reports", "fly-admin-settings.json"), retention: join(dir, "reports", "fly-retention.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
 }
 
 async function start(opts = {}) {
   const sb = sandbox();
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, settingsFile: sb.settings, flyToml: sb.flyToml, key: KEY, ...opts });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, settingsFile: sb.settings, retentionFile: sb.retention, wake: async () => {}, wakeDelayMs: 5, flyToml: sb.flyToml, key: KEY, ...opts });
   const { port } = await admin.listen(0);
   const call = (method, path, { headers = {}, body, key = KEY, host = `127.0.0.1:${port}`, json = true } = {}) =>
     new Promise((res, rej) => {
       const h = { host, ...headers };
       if (key) h["x-admin-key"] = key;
       let payload;
-      if (body !== undefined) { payload = JSON.stringify(body); if (json) h["content-type"] = "application/json"; }
+      if (body !== undefined) { payload = JSON.stringify(body); h["content-length"] = Buffer.byteLength(payload); if (json) h["content-type"] = "application/json"; }
       const r = request({ host: "127.0.0.1", port, path, method, headers: h }, resp => {
         let text = "";
         resp.on("data", d => (text += d));
@@ -901,5 +939,211 @@ test("users file: new parent folders are owner-only", async () => {
     assert.equal((await call("PUT", "/api/users-file", { body: { path: target } })).status, 200);
     assert.equal(statSync(join(base, "a")).mode & 0o777, 0o700);
     assert.equal(statSync(join(base, "a", "b")).mode & 0o777, 0o700);
+  } finally { await admin.close(); }
+});
+
+// ── report storage ───────────────────────────────────────────────────────────
+const folderLines = rows => rows.map(([kb, mtime, name]) => `${kb}\t${mtime}\t${name}\n`).join("");
+
+test("storage: reports the volume, space used and free, and the report folders newest first", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(join(sb.dir, "folders"), folderLines([[136, 1700000000, "inventory-old"], [2048, 1700009999, "audit-new"], [16, 1699999999, "lost+found"], [5, 1700000005, "bad name"]]));
+    const res = await call("GET", "/api/storage");
+    assert.equal(res.status, 200);
+    const out = res.json();
+    assert.deepEqual(out.volume, { id: "vol_x", sizeGb: 1, region: "iad" });
+    assert.deepEqual(out.filesystem, { totalBytes: 1000000 * 1024, usedBytes: 400000 * 1024, freeBytes: 600000 * 1024 });
+    assert.deepEqual(out.folders.map(f => f.name), ["audit-new", "inventory-old"], "newest first; lost+found and invalid names dropped");
+    assert.equal(out.folders[0].bytes, 2048 * 1024);
+    assert.equal(out.folders[0].modified, new Date(1700009999 * 1000).toISOString());
+    assert.equal(out.machine, "reachable");
+    assert.equal(out.maxGb, 10);
+  } finally { await admin.close(); }
+});
+
+test("storage: when the machine cannot be reached the volume is still shown and nothing else is claimed", async () => {
+  const { admin, call } = await start();
+  try {
+    process.env.FAKE_SSH_FAIL = "1";
+    const out = (await call("GET", "/api/storage")).json();
+    assert.equal(out.machine, "unreachable");
+    assert.equal(out.volume.id, "vol_x");
+    assert.equal(out.folders, undefined);
+    assert.equal(out.filesystem, undefined);
+  } finally { await admin.close(); }
+});
+
+test("storage: no volume gives a clear answer, and a fly failure gives an error", async () => {
+  const { admin, call } = await start();
+  try {
+    process.env.FAKE_NO_VOLUME = "1";
+    assert.equal((await call("GET", "/api/storage")).json().volume, null);
+    delete process.env.FAKE_NO_VOLUME;
+    process.env.FAKE_VOLUMES_FAIL = "1";
+    assert.equal((await call("GET", "/api/storage")).status, 502);
+  } finally { await admin.close(); }
+});
+
+test("storage: deleting a folder removes exactly that folder, and refuses unsafe or unknown names without touching Fly", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(join(sb.dir, "folders"), folderLines([[10, 1700000000, "inventory-old"], [20, 1700000001, "audit-keep"]]));
+    for (const bad of ["../x", "a b", "-rf", ".hidden", "lost+found", "", "x".repeat(130), "audit-keep/../x", "nope-missing", "a;rm -rf x", "a$(id)"]) {
+      const res = await call("DELETE", `/api/storage/folder?name=${encodeURIComponent(bad)}`);
+      assert.ok([400, 404].includes(res.status), `${JSON.stringify(bad)} -> ${res.status}`);
+    }
+    assert.equal((await call("DELETE", "/api/storage/folder")).status, 400, "no name at all");
+    assert.ok(!existsSync(join(sb.dir, "removed.log")), "nothing was removed by the refused requests");
+    const ok = await call("DELETE", "/api/storage/folder?name=inventory-old");
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(readFileSync(join(sb.dir, "removed.log"), "utf8").trim(), "inventory-old");
+    assert.match(sb.calls(), /ssh console -a test-app -C rm -rf -- \/app\/reports\/inventory-old/);
+    assert.deepEqual(ok.json().folders.map(f => f.name), ["audit-keep"]);
+  } finally { await admin.close(); }
+});
+
+test("storage: growing the volume only accepts a larger whole number up to the cap", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    for (const bad of [1, 0, -2, 2.5, "3", null, 11, 1000]) {
+      assert.equal((await call("POST", "/api/storage/grow", { body: { sizeGb: bad } })).status, 400, JSON.stringify(bad));
+    }
+    assert.ok(!/volumes extend/.test(sb.calls()), "no extend call for refused sizes");
+    const ok = await call("POST", "/api/storage/grow", { body: { sizeGb: 3 } });
+    assert.equal(ok.status, 200);
+    assert.match(sb.calls(), /volumes extend vol_x -s 3 -a test-app --yes/);
+    process.env.FAKE_NO_VOLUME = "1";
+    assert.equal((await call("POST", "/api/storage/grow", { body: { sizeGb: 3 } })).status, 404);
+  } finally { await admin.close(); }
+});
+
+test("storage: needs the admin key, an allowed origin and JSON, like every other change", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.equal((await call("GET", "/api/storage", { key: "" })).status, 401);
+    assert.equal((await call("DELETE", "/api/storage/folder", { key: "" })).status, 401);
+    assert.equal((await call("POST", "/api/storage/grow", { key: "x".repeat(48), body: { sizeGb: 3 } })).status, 401);
+    assert.equal((await call("POST", "/api/storage/grow", { body: { sizeGb: 3 }, json: false })).status, 415);
+    assert.equal((await call("POST", "/api/storage/grow", { body: { sizeGb: 3 }, headers: { origin: "https://evil.example" } })).status, 403);
+  } finally { await admin.close(); }
+});
+
+test("page has the report storage card", async () => {
+  const { admin, call } = await start();
+  try {
+    const html = (await call("GET", "/", { key: "" })).text;
+    for (const id of ["storage-check", "storage-folders", "storage-grow-form", "storage-bar"]) assert.match(html, new RegExp(`id="${id}"`));
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    assert.ok(js.includes("/api/storage") && js.includes("/api/storage/folder") && js.includes("/api/storage/grow"));
+    assert.ok(!/innerHTML/.test(js), "no innerHTML");
+  } finally { await admin.close(); }
+});
+
+// ── retention setting ────────────────────────────────────────────────────────
+test("retention: defaults to off with three kept, and says what the limits are", async () => {
+  const { admin, call } = await start();
+  try {
+    const out = (await call("GET", "/api/retention")).json();
+    assert.equal(out.maxAgeDays, 0);
+    assert.equal(out.keepLatest, 3);
+    assert.equal(out.source, "defaults");
+    assert.deepEqual(out.max, { maxAgeDays: 3650, keepLatest: 100 });
+  } finally { await admin.close(); }
+});
+
+test("retention: saving sends the two settings to Fly, remembers them, and refuses nonsense without calling Fly", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    for (const bad of [{ maxAgeDays: -1, keepLatest: 3 }, { maxAgeDays: 3651, keepLatest: 3 }, { maxAgeDays: 30, keepLatest: 0 }, { maxAgeDays: 30, keepLatest: 101 }, { maxAgeDays: 1.5, keepLatest: 3 }, { maxAgeDays: "30", keepLatest: 3 }, { keepLatest: 3 }, {}]) {
+      assert.equal((await call("PUT", "/api/retention", { body: bad })).status, 400, JSON.stringify(bad));
+    }
+    assert.ok(!existsSync(sb.secrets === undefined ? join(sb.dir, "secrets.in") : join(sb.dir, "secrets.in")), "Fly was not called for refused values");
+    const ok = await call("PUT", "/api/retention", { body: { maxAgeDays: 30, keepLatest: 2 } });
+    assert.equal(ok.status, 200);
+    assert.match(sb.secrets(), /MCP_REPORTS_MAX_AGE_DAYS="30"/);
+    assert.match(sb.secrets(), /MCP_REPORTS_KEEP_LATEST="2"/);
+    assert.equal(statSync(sb.retention).mode & 0o777, 0o600);
+    assert.deepEqual((({ maxAgeDays, keepLatest, source }) => ({ maxAgeDays, keepLatest, source }))((await call("GET", "/api/retention")).json()), { maxAgeDays: 30, keepLatest: 2, source: "saved" });
+  } finally { await admin.close(); }
+});
+
+test("retention: a Fly failure changes nothing, and reset removes the setting from Fly and from disk", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_FAIL = "1";
+    assert.equal((await call("PUT", "/api/retention", { body: { maxAgeDays: 30, keepLatest: 2 } })).status, 502);
+    assert.ok(!existsSync(sb.retention), "nothing saved after a failed apply");
+    delete process.env.FAKE_FAIL;
+    await call("PUT", "/api/retention", { body: { maxAgeDays: 30, keepLatest: 2 } });
+    assert.equal((await call("DELETE", "/api/retention")).status, 200);
+    assert.match(sb.calls(), /secrets unset -a test-app MCP_REPORTS_MAX_AGE_DAYS MCP_REPORTS_KEEP_LATEST/);
+    assert.ok(!existsSync(sb.retention));
+    assert.equal((await call("GET", "/api/retention")).json().source, "defaults");
+  } finally { await admin.close(); }
+});
+
+// ── browsing and downloading report files ────────────────────────────────────
+test("files: lists the files of one folder, dropping names that are not safe to fetch", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(join(sb.dir, "files"), "12 1700000000 ./report.md\n300 1700000100 ./custom-profiles/104-Wifi.mobileconfig\n5 1700000200 ./bad name.txt\n7 1700000300 ./../escape.txt\n9 1700000400 ./.hidden\n");
+    const res = await call("GET", "/api/storage/files?folder=audit-new");
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json().files.map(f => f.path), ["custom-profiles/104-Wifi.mobileconfig", "report.md"]);
+    assert.equal(res.json().files[1].bytes, 12);
+    for (const bad of ["../x", "a b", "", "a;id"]) assert.equal((await call("GET", `/api/storage/files?folder=${encodeURIComponent(bad)}`)).status, 400, bad);
+    process.env.FAKE_NO_FOLDER = "1";
+    assert.ok([404, 502].includes((await call("GET", "/api/storage/files?folder=gone")).status));
+  } finally { await admin.close(); }
+});
+
+test("files: downloads exactly the listed file as an attachment, and refuses anything not in the listing", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(join(sb.dir, "files"), "12 1700000000 ./report.md\n99999999 1700000100 ./huge.bin\n");
+    const ok = await call("GET", "/api/storage/file?folder=audit-new&path=report.md");
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.text, "hello,world\n");
+    assert.match(ok.headers["content-disposition"], /^attachment; filename="report\.md"/);
+    assert.equal(ok.headers["x-content-type-options"], "nosniff");
+    assert.match(sb.calls(), /base64 -w 0 \/app\/reports\/audit-new\/report\.md/);
+    for (const [folder, path] of [["audit-new", "other.md"], ["audit-new", "../report.md"], ["audit-new", "a b"], ["../x", "report.md"], ["audit-new", ""], ["audit-new", "report.md;id"]]) {
+      const res = await call("GET", `/api/storage/file?folder=${encodeURIComponent(folder)}&path=${encodeURIComponent(path)}`);
+      assert.ok([400, 404].includes(res.status), `${folder} ${path} -> ${res.status}`);
+    }
+    assert.equal((await call("GET", "/api/storage/file?folder=audit-new&path=huge.bin")).status, 413, "too large for the page");
+  } finally { await admin.close(); }
+});
+
+test("page has the retention and file controls", async () => {
+  const { admin, call } = await start();
+  try {
+    const html = (await call("GET", "/", { key: "" })).text;
+    for (const id of ["retention-form", "retention-age", "retention-keep", "retention-reset"]) assert.match(html, new RegExp(`id="${id}"`));
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    assert.ok(js.includes("/api/retention") && js.includes("/api/storage/files") && js.includes("/api/storage/file?"));
+  } finally { await admin.close(); }
+});
+
+test("storage: a sleeping machine is woken and the request is retried, once, then it works", async () => {
+  let wakes = 0;
+  const { admin, call, sb } = await start({ wake: async () => { wakes++; writeFileSync(join(sb.dir, "awake"), ""); } });
+  try {
+    writeFileSync(join(sb.dir, "folders"), "10\t1700000000\taudit-x\n");
+    process.env.FAKE_ASLEEP = "1";
+    const out = (await call("GET", "/api/storage")).json();
+    assert.equal(out.machine, "reachable");
+    assert.deepEqual(out.folders.map(f => f.name), ["audit-x"]);
+    assert.equal(wakes, 1, "woken exactly once");
+  } finally { await admin.close(); }
+});
+
+test("storage: a machine that never wakes ends as unreachable, not a hang or a crash", async () => {
+  const { admin, call } = await start({ wake: async () => {} });
+  try {
+    process.env.FAKE_ASLEEP = "1";
+    const out = (await call("GET", "/api/storage")).json();
+    assert.equal(out.machine, "unreachable");
   } finally { await admin.close(); }
 });

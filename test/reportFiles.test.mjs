@@ -306,3 +306,41 @@ test("listReportFiles: a folder the app cannot read (a fresh volume's lost+found
     assert.ok(Array.isArray(described.output_files));
   } finally { chmodSync(join(root, "lost+found"), 0o755); }
 });
+
+// ── automatic retention ──────────────────────────────────────────────────────
+test("pruneReports: deletes old run folders but always keeps the newest few of each kind, and touches nothing else", async () => {
+  const { utimesSync, existsSync, rmSync } = await import("node:fs");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "retention-")));
+  const day = 86400, now = 2_000_000_000;
+  const make = (name, ageDays, file = "r.txt") => {
+    mkdirSync(join(base, name), { recursive: true });
+    writeFileSync(join(base, name, file), "x");
+    utimesSync(join(base, name), now - ageDays * day, now - ageDays * day);
+  };
+  make("audit-20260101-000000", 300); make("audit-20260201-000000", 200); make("audit-20260301-000000", 100); make("audit-20261201-000000", 5);
+  make("inventory-20250101-000000", 900);                       // the only inventory run: old but the newest of its kind
+  make("config-backup-2026-01-01-00-00-00", 400); make("config-backup-2026-12-01-00-00-00", 8);
+  make("manual-notes", 900); make("audit-1", 900);              // not run folders: never eligible
+  writeFileSync(join(base, "loose-file.txt"), "x");
+  symlinkSync(outside, join(base, "audit-20200101-000000"));    // symlinks are never followed or removed
+  const saved = process.env.MCP_REPORTS_DIR;
+  process.env.MCP_REPORTS_DIR = base;
+  try {
+    assert.deepEqual(rf.pruneReports({ maxAgeDays: 0, keepLatest: 1, nowSeconds: now }), [], "0 days means off");
+    const removed = rf.pruneReports({ maxAgeDays: 30, keepLatest: 2, nowSeconds: now }).sort();
+    assert.deepEqual(removed, ["audit-20260101-000000", "audit-20260201-000000"], "only old folders beyond the newest two of their kind");
+    assert.ok(existsSync(join(base, "audit-20260301-000000")) && existsSync(join(base, "audit-20261201-000000")));
+    assert.ok(existsSync(join(base, "inventory-20250101-000000")), "the newest of a kind survives however old");
+    assert.ok(existsSync(join(base, "config-backup-2026-01-01-00-00-00")), "two config backups, keep 2: both stay");
+    for (const stay of ["manual-notes", "audit-1", "loose-file.txt", "audit-20200101-000000"]) assert.ok(existsSync(join(base, stay)), stay);
+    assert.ok(existsSync(join(outside, "secret.txt")), "nothing behind the symlink was touched");
+    assert.deepEqual(rf.pruneReports({ maxAgeDays: 30, keepLatest: 1, nowSeconds: now }).sort(), ["audit-20260301-000000", "config-backup-2026-01-01-00-00-00"]);
+  } finally { process.env.MCP_REPORTS_DIR = saved; }
+});
+
+test("retentionFromEnv: off by default, clamps nonsense, and never keeps fewer than one", () => {
+  assert.deepEqual(rf.retentionFromEnv({}), { maxAgeDays: 0, keepLatest: 3 });
+  assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "45", MCP_REPORTS_KEEP_LATEST: "5" }), { maxAgeDays: 45, keepLatest: 5 });
+  assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "-3", MCP_REPORTS_KEEP_LATEST: "0" }), { maxAgeDays: 0, keepLatest: 1 });
+  assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "abc", MCP_REPORTS_KEEP_LATEST: "x" }), { maxAgeDays: 0, keepLatest: 3 });
+});

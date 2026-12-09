@@ -155,4 +155,10 @@ textarea { font-family: var(--mono); font-size: .82rem; line-height: 1.6; resize
   .topbar-inner, .page { padding-left: 1rem; padding-right: 1rem; }
   .inline-form { flex-direction: column; }
 }
+.bar { height: .6rem; margin: 1rem 0 .4rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }
+.bar > span { display: block; height: 100%; width: 0; background: var(--accent, #4f7cff); transition: width .3s; }
+.bar.warn > span { background: #d98324; }
+.bar.full > span { background: #d64545; }
+.people .detail { flex: 1; min-width: 0; color: var(--muted); font-size: .8rem; }
+.people li.file-row { padding-left: 2.75rem; font-size: .85rem; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

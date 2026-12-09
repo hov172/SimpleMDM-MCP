@@ -152,6 +152,51 @@
       </form>
     </section>
 
+    <section class="card" aria-labelledby="storage-h">
+      <div class="card-head">
+        <h3 id="storage-h">Report storage</h3>
+        <span id="storage-chip" class="chip"></span>
+      </div>
+      <p class="hint">Reports the app builds are kept on a Fly volume. Check how full it is, open or download a folder's files, delete folders you no longer need, or make the volume bigger. Checking wakes the app's machine if it is asleep.</p>
+      <div class="actions">
+        <button id="storage-check" type="button" class="btn btn-primary">Check storage</button>
+      </div>
+      <div id="storage-bar" class="bar" role="progressbar" aria-label="Volume used" aria-valuemin="0" aria-valuemax="100" hidden><span id="storage-bar-fill"></span></div>
+      <p id="storage-usage" class="hint"></p>
+      <ul id="storage-folders" class="people"></ul>
+      <form id="storage-grow-form" autocomplete="off" hidden>
+        <div class="field">
+          <label for="storage-grow-gb">Make the volume bigger <span class="muted">GB, a volume can grow but never shrink</span></label>
+          <input id="storage-grow-gb" type="number" min="2" max="10" step="1" inputmode="numeric" />
+        </div>
+        <div class="actions"><button type="submit" class="btn">Grow volume</button></div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="retention-h">
+      <div class="card-head">
+        <h3 id="retention-h">Automatic deletion</h3>
+        <span id="retention-source" class="chip"></span>
+      </div>
+      <p class="hint">The app can delete old report folders by itself, whenever it wakes and before each new report. It always keeps the newest few of each kind, so a comparison between runs still has something to compare. <strong>0 days turns it off.</strong></p>
+      <form id="retention-form" autocomplete="off">
+        <div class="two-col">
+          <div class="field">
+            <label for="retention-age">Delete folders older than <span class="muted">days</span></label>
+            <input id="retention-age" type="number" min="0" max="3650" step="1" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="retention-keep">Always keep the newest <span class="muted">of each kind</span></label>
+            <input id="retention-keep" type="number" min="1" max="100" step="1" inputmode="numeric" />
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary">Save and apply</button>
+          <button id="retention-reset" type="button" class="btn btn-danger-ghost">Turn off</button>
+        </div>
+      </form>
+    </section>
+
     <section class="card" aria-labelledby="key-h">
       <div class="card-head">
         <h3 id="key-h">SimpleMDM API key</h3>

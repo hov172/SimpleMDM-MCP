@@ -6,7 +6,7 @@
 //   - `read_report_file` pages any file through the normal tool channel (text, or base64 for binary),
 //   - `download_links` are short-lived signed URLs a person can open in a browser (no bearer token).
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, lstatSync, openSync, readSync, readdirSync, realpathSync, renameSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { closeSync, createReadStream, lstatSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { dirname, basename, extname, join, resolve, sep } from "node:path";
@@ -183,6 +183,56 @@ function completeUtf8Prefix(buffer: Buffer): number {
     return needed > back ? n - back : n;            // lead byte without all its continuation bytes
   }
   return n;
+}
+
+// ── automatic retention ──────────────────────────────────────────────────────
+
+const MAX_AGE_DAYS_LIMIT = 3650;
+const KEEP_LATEST_LIMIT = 100;
+export const DEFAULT_KEEP_LATEST = 3;
+
+/** Retention settings from the environment. Off (0 days) by default; always keeps at least one run. */
+export function retentionFromEnv(env: NodeJS.ProcessEnv = process.env): { maxAgeDays: number; keepLatest: number } {
+  const whole = (value: string | undefined, fallback: number, min: number, max: number): number => {
+    const n = Number(value);
+    return value !== undefined && value !== "" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
+  };
+  return { maxAgeDays: whole(env.MCP_REPORTS_MAX_AGE_DAYS, 0, 0, MAX_AGE_DAYS_LIMIT), keepLatest: whole(env.MCP_REPORTS_KEEP_LATEST, DEFAULT_KEEP_LATEST, 1, KEEP_LATEST_LIMIT) };
+}
+
+// A run folder is "<kind>-<date...>", e.g. audit-2026-12-09 or inventory-20261209-054726. Anything else
+// (folders you made yourself, loose files, symlinks) is never touched.
+const RUN_FOLDER = /^([a-z][a-z-]*?)-\d{4}/;
+
+/**
+ * Remove run folders older than maxAgeDays, except the newest keepLatest of each kind, so the diff
+ * tool always has earlier runs to compare. Returns the folder names removed. 0 days = do nothing.
+ */
+export function pruneReports({ maxAgeDays, keepLatest, nowSeconds = Math.floor(Date.now() / 1000) }: { maxAgeDays: number; keepLatest: number; nowSeconds?: number }): string[] {
+  if (!(maxAgeDays > 0)) return [];
+  const root = realpathSync(reportsRoot());
+  const byKind = new Map<string, Array<{ name: string; mtime: number }>>();
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const kind = RUN_FOLDER.exec(entry.name)?.[1];
+    if (!kind) continue;
+    const list = byKind.get(kind) ?? [];
+    list.push({ name: entry.name, mtime: Math.floor(statSync(join(root, entry.name)).mtimeMs / 1000) });
+    byKind.set(kind, list);
+  }
+  const removed: string[] = [];
+  const cutoff = nowSeconds - maxAgeDays * 86400;
+  for (const runs of byKind.values()) {
+    runs.sort((a, b) => b.mtime - a.mtime);
+    for (const run of runs.slice(Math.max(1, keepLatest))) {
+      if (run.mtime >= cutoff) continue;
+      try {
+        rmSync(join(root, run.name), { recursive: true, force: true });
+        removed.push(run.name);
+      } catch { /* leave it for the next pass */ }
+    }
+  }
+  return removed;
 }
 
 // ── signed download links ────────────────────────────────────────────────────
