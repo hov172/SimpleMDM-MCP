@@ -76,6 +76,10 @@ code { font-family: var(--mono); font-size: .85em; padding: .1em .35em; border-r
 .pill { padding: .25rem .7rem; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
 .pill .dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 .pill-ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.pill-busy { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: transparent; }
+.pill-busy .dot { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; transform: scale(.8); } }
+body[aria-busy="true"] .btn, body[aria-busy="true"] input, body[aria-busy="true"] textarea { opacity: .6; cursor: progress; pointer-events: none; }
 .pill-err { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
 
 .inline-form { display: flex; gap: .6rem; }
@@ -147,4 +151,4 @@ textarea { font-family: var(--mono); font-size: .82rem; line-height: 1.6; resize
   .topbar-inner, .page { padding-left: 1rem; padding-right: 1rem; }
   .inline-form { flex-direction: column; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

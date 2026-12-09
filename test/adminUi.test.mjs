@@ -604,3 +604,17 @@ test("page script polls the people list and stops when the tab is hidden", async
     assert.match(js, /\/api\/users/);
   } finally { await admin.close(); }
 });
+
+test("page shows progress while a change is applied to Fly, and blocks double submits", async () => {
+  const { admin, call } = await start();
+  try {
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    const css = (await call("GET", "/app.css", { key: "" })).text;
+    for (const label of ["Creating token", "Revoking", "Saving tool lists", "Saving limits", "Replacing API key"]) assert.ok(js.includes(label), `${label} progress text`);
+    assert.match(js, /aria-busy/);
+    assert.match(js, /setStatus\("busy"/);
+    assert.match(css, /body\[aria-busy="true"\]/);
+    assert.match(css, /\.pill-busy/);
+    assert.match(css, /prefers-reduced-motion/);
+  } finally { await admin.close(); }
+});
