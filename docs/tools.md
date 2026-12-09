@@ -14,6 +14,8 @@ Every write tool carries a risk tier (`low` / `medium` / `high` / `critical`, sh
   plan with a single-use token bound to the exact arguments. Re-call with identical
   arguments plus `confirm_token` to execute. Low/medium tiers execute directly.
 
+Over the HTTP transport, remote callers are read-only (write tools are hidden from `tools/list` and refused) unless the operator sets `MCP_HTTP_ALLOW_WRITES=true`, and `show_secrets` is always refused for remote callers.
+
 Every write invocation (plan / dry_run / execute / blocked) is appended to a JSONL audit
 log (`MCP_WRITE_AUDIT_DIR`, default `audit_log/`) queryable via `get_write_audit_log`.
 Related env vars: `SIMPLEMDM_CONFIRM_MODE` (default `on` when writes are enabled; `off`
@@ -178,14 +180,14 @@ These tools answer questions the raw API can't in a single call. They iterate ev
 
 **MunkiReport enrichment (require MunkiReport configuration)**
 
-These tools query a [MunkiReport](https://github.com/munkireport/munkireport-php) instance running the **[SimpleMDM-MunkiReport module](https://github.com/hov172/SimpleMDM-MunkiReport)** — the module provides the `/module/simplemdm/…` routes these tools call (the server's default `MUNKIREPORT_MODULE_PREFIX` is `/module/simplemdm`); a vanilla MunkiReport without it returns 404 for every call. Two of the five tools surface **cross-module data** the module aggregates from *other* installed MunkiReport modules (verified in the module source): `get_munkireport_supplemental_overview` (built-in sources: `filevault_status`, `findmymac`, `warranty`/AppleCare, `profile`, `managedinstalls`, plus auto-discovery of any serial-keyed third-party module table) and `get_munkireport_apple_care` (the `warranty` module's table). Sources whose module isn't installed degrade to zeros, never errors. The other three tools return the module's own SimpleMDM-synced data and sync telemetry.
+These tools query a [MunkiReport](https://github.com/munkireport/munkireport-php) instance running the **[SimpleMDM-MunkiReport module](https://github.com/hov172/SimpleMDM-MunkiReport)** — the module provides the `/module/simplemdm/…` routes these tools call (the server's default `MUNKIREPORT_MODULE_PREFIX` is `/module/simplemdm`); a vanilla MunkiReport without it returns 404 for every call. Two of the tools surface **cross-module data** the module aggregates from *other* installed MunkiReport modules (verified in the module source): `get_munkireport_supplemental_overview` (built-in sources: `filevault_status`, `findmymac`, `warranty`/AppleCare, `profile`, `managedinstalls`, plus auto-discovery of any serial-keyed third-party module table) and `get_munkireport_apple_care` (the `warranty` module's table). Sources whose module isn't installed degrade to zeros, never errors. The other tools return the module's own SimpleMDM-synced data, sync telemetry, and MCP findings.
 
 **Setup**: see [MunkiReport Setup](../README.md#munkireport-setup) in the main README for the short version. The details below explain the routes and edge cases:
 
 - The module must be installed in your MunkiReport instance.
 - Set `MUNKIREPORT_BASE_URL` to the instance root and leave `MUNKIREPORT_MODULE_PREFIX` at `/module/simplemdm` unless your install is customized.
 - Use `MUNKIREPORT_AUTH_HEADER_NAME=X-SIMPLEMDM-API-KEY` plus `MUNKIREPORT_AUTH_HEADER_VALUE=<the module's SimpleMDM API key>` when the module supports token auth.
-- Keep `MUNKIREPORT_COOKIE` available for the two admin actions, `request_munkireport_sync` and `refresh_munkireport_supplemental`.
+- Keep `MUNKIREPORT_COOKIE` available for the admin-session tools (`request_munkireport_sync`, `refresh_munkireport_supplemental`, and the supplemental-status / client-facts / runner-status reads).
 - If a call returns MunkiReport's `Authenticate first.` page, the auth header or cookie is wrong.
 
 

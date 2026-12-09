@@ -28,6 +28,7 @@ All notable changes to this project are documented here. Format follows
 - `.dockerignore` now excludes `reports`, `audit_export`, `audit_log` and logs so local fleet data never enters a remote build context.
 
 ### Documentation
+- **Docs audit against the code.** README env table gains the missing user-facing variables (`SIMPLEMDM_CONFIRM_MODE`, `SIMPLEMDM_CONFIRM_TTL_SECONDS`, `MCP_WRITE_AUDIT_DIR`, the admin UI and Fly script variables); `docs/fly-deploy.md`, `docs/fly-connect.md` and `SECURITY.md` now cover read-only remote callers, rate limits, `429` handling, the admin UI PIN, port and files, and correct stale error text and the `fly.toml` snippet; `docs/tools.md` (MunkiReport section), `docs/write-safety.md`, `docs/recommendations.md`, `docs/aggregation-tools-roadmap.md` and `docs/claude-code-permissions.md` fix stale counts, argument names, links and allow-list claims; `CONTRIBUTING.md` corrects the CI and test-command description; `docs/fleet-audit.md`, the audit skill and a few examples fix stale details.
 - **OpenCode + Ollama: verified working recipe** — `codemode: false` on the MCP server entry (OpenCode v2 otherwise hides MCP tools behind an `execute` tool, which is why local models returned empty "stop" messages), a short custom agent prompt (~3k-token turns instead of ~23k), raised provider timeouts, `small_model` for titles, `OLLAMA_KEEP_ALIVE=-1`. qwen3:14b on a 16 GB M2 calls `get_fleet_summary` and answers in ~3.5 min. `examples/opencode.json` updated accordingly.
 
 ## [0.38.0] - 2026-11-21

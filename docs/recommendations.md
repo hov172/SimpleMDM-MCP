@@ -46,6 +46,7 @@ Each recommendation:
 `remediation.type` is `"prompt"` (a [gated workflow prompt](workflow-prompts.md)
 fixes it) or `"manual"` (portal work the API cannot do — APNs certificate
 renewal, DEP token renewal in Apple Business Manager, device re-enrollment).
+The type also allows `"tool"`, but no current rule emits it.
 Ids are stable across runs (`apns-certificate`, `dep-<server-slug>`,
 `compliance-<failure>`, `stale-devices`), which matters for dashboards — see
 below.
@@ -53,7 +54,8 @@ below.
 **Severity mapping highlights:** expired / renew-now certificates and DEP
 tokens are `critical`; renew-soon is `warning`; `os_unsupported` devices are
 `critical`; OS-lag / FileVault / passcode groups are `warning`; supervision and
-UAMDM failures are `info` (manual re-enrollment). Sorting is severity rank,
+UAMDM failures are `info` (manual re-enrollment); the stale-devices item is
+`warning` when any device is more than 30 days stale, else `info`. Sorting is severity rank,
 then `affected_count` descending. Failed sources are skipped (and dropped from
 `generated_from`) rather than failing the call.
 

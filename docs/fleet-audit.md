@@ -125,7 +125,7 @@ For a print-ready **PDF**, run `scripts/make-audit-pdf.sh [audit-dir]` after the
 (see [PDF export](#pdf-export)).
 
 **Requirements:** `SIMPLEMDM_API_KEY` in `.env` (read-only is fine — the audit never
-writes). `pandoc` for `.docx`; `pandoc` + a Chromium browser for `.pdf`.
+writes). `pandoc` for `.docx`; `pandoc` + WeasyPrint (preferred) or a Chromium-based browser for `.pdf`.
 
 ---
 
@@ -200,7 +200,7 @@ contain live tenant data and are never committed.
 | `by-group.csv` | per device group | `device_group, devices, os_outdated, no_filevault, no_sip, no_firewall, unfixed_cve_devices` |
 | `vulnerability-check.csv` | per OS release | `version, track, date, cves_fixed, actively_exploited, devices_on_release, unfixed_to_latest, cves` |
 | `cve-detail.csv` | per CVE | `cve_id, fixed_in_version, os_track, actively_exploited, devices_still_exposed` |
-| `device-cves.csv` | per device | each device's full list of unfixed CVEs in one multi-line `cves` cell (`[exploited]` marks actively-exploited) |
+| `device-cves.csv` | per device | `name, serial, device_group, model, os, unfixed_count, exploited_count, cves` — each device's full list of unfixed CVEs in one multi-line `cves` cell (`[exploited]` marks actively-exploited) |
 | `cve-devices.csv` | per CVE | the inverse: each CVE's affected device names/serials in one multi-line `devices` cell (`cve_id, fixed_in_version, os_track, actively_exploited, devices_exposed, devices`) |
 | `full-audit.md` | combined | the four sections + By Device Group, as Markdown |
 | `full-audit.html` | combined | styled HTML twin of the report (written on any non-csv format) |
@@ -255,10 +255,11 @@ A4-landscape layout).
 ## XProtect (optional)
 
 XProtect version isn't exposed by the SimpleMDM device API, so the XProtect checks only
-populate if you collect it into a custom attribute named `xprotect_version`. Until then
+populate if you collect it into a custom attribute named `xprotect_version` (e.g. a
+periodic per-Mac script that reads the local XProtect bundle version and writes it back
+through the SimpleMDM API; this repo does not ship a collector). Until then
 XProtect reports `N/A (not set up)` (per device and in the headline) rather than a
-misleading `0`. A ready-to-run, no-secrets collector and the exact setup steps are
-(e.g. a periodic per-Mac script that reads the local XProtect bundle version and writes it back through the SimpleMDM API). Once values flow in, the audit compares each
+misleading `0`. Once values flow in, the audit compares each
 device's value to SOFA's latest XProtect config: lower → *outdated*, non-numeric →
 *invalid*.
 
