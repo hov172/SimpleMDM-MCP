@@ -12,7 +12,7 @@
 // write-only: validated against SimpleMDM, sent to Fly over stdin, never stored or readable.
 // Exits after 30 minutes idle.
 //
-// Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT, ADMIN_UI_IDLE_MINUTES.
+// Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -42,6 +42,7 @@ const KEY_CHECK_TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 4096;
 const LOG_LINES = 200;
 const ANSI_CODES = /\u001b\[[0-9;]*[A-Za-z]/g;
+const DEFAULT_PORT = 47300;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
 const STATIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "admin-ui");
 const STATIC_FILES = {
@@ -480,7 +481,17 @@ async function main() {
       process.exit(0);
     },
   });
-  const { port } = await admin.listen(Number(process.env.ADMIN_UI_PORT ?? 0));
+  // A fixed default keeps the address familiar. If it is taken (for example by a copy still running),
+  // fall back to any free port rather than failing. An explicit ADMIN_UI_PORT never falls back.
+  const explicitPort = process.env.ADMIN_UI_PORT;
+  let port;
+  try {
+    ({ port } = await admin.listen(Number(explicitPort ?? DEFAULT_PORT)));
+  } catch (error) {
+    if (explicitPort !== undefined || error.code !== "EADDRINUSE") throw error;
+    console.log(`Port ${DEFAULT_PORT} is busy (is another admin UI running?); using a free port instead.`);
+    ({ port } = await admin.listen(0));
+  }
   const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
   console.log(`Admin UI for ${app}: ${url}`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
