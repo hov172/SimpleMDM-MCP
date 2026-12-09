@@ -85,23 +85,25 @@ claude mcp add --transport http simplemdm-fly https://<app>.fly.dev/mcp \
 **Recommended: add it as a custom connector (no config file, no Node.js).** Claude Desktop
 supports a static bearer token through the connector's "API key" sign-in method.
 
-1. Open **Settings** (Ctrl+Comma on Windows, or the Claude menu > Settings on macOS) and
-   go to **Connectors**.
-2. Click **Add** > **Add custom connector**.
-3. Enter the URL `https://<app>.fly.dev/mcp` and click **Continue**.
+1. Go to **Customize > Connectors**.
+2. Click **+ Add** > **Add custom connector**.
+3. Enter the URL `https://<app>.fly.dev/mcp` and click **Continue**. Check the name Claude fills in.
 4. Under **Sign-in method** choose **API key**. Paste your `<TOKEN>`, and set **Send as** to
    **Authorization: Bearer** (it adds the word `Bearer` for you, so paste only the token).
-5. Save, then start a new chat and ask "How many devices are enrolled in SimpleMDM?"
+5. Click **Add**.
+6. In a chat, use the **+** button (lower left) > **Connectors** and toggle the connector on, then
+   ask "How many devices are enrolled in SimpleMDM?"
 
 Things to know:
 
 - Remote connectors are brokered by Anthropic's cloud, so the server must be reachable from
   the public internet over HTTPS on port 443. The Fly URL satisfies both. Your questions and
   the tool results pass through Anthropic as in any chat.
-- Plans: custom connectors are available on Free (one connector), Pro, Max, Team and
-  Enterprise. On Team/Enterprise an Owner adds the connector under *Organization settings >
-  Connectors*, and everyone then shares that one token, so they all appear in the server logs as
-  one name. Prefer one connector per person when you need to tell people apart.
+- Plans: custom connectors are available on Free (limited to one custom connector), Pro, Max,
+  Ultra, Team and Enterprise. On Team/Enterprise an Owner adds the connector under
+  *Organization settings > Connectors* (Add > Custom > Web); members then open **Customize >
+  Connectors** and click **Connect**. Everyone shares that one token, so they all appear in the
+  server logs as one name. Prefer one connector per person when you need to tell people apart.
 - Menu names can change between releases; if you don't see them, search Anthropic's
   "custom connectors" help article.
 

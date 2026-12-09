@@ -633,7 +633,7 @@ test("connect panel offers a client picker with a snippet per AI client", async 
     const js = (await call("GET", "/app.js", { key: "" })).text;
     assert.ok(/copy-url[\s\S]*copy-token/.test(await (async () => (await call("GET", "/", { key: "" })).text)()) , "URL button comes before the token button");
     for (const label of ["Claude Code", "Claude Desktop", "Codex", "Other client"]) assert.ok(html.includes(label), `picker lists ${label}`);
-    for (const needle of ["choose Authorization: Bearer from the menu", "never into a chat", "paste only this token", "Add custom connector", "mcp-remote", "AUTH_HEADER", "codex mcp add", "SIMPLEMDM_FLY_TOKEN", "bearer-token-env-var", "Streamable HTTP"]) {
+    for (const needle of ["Customize > Connectors", "+ Add", "click Continue", "click Add", "toggle it on", "choose Authorization: Bearer from the menu", "never into a chat", "paste only this token", "Add custom connector", "mcp-remote", "AUTH_HEADER", "codex mcp add", "SIMPLEMDM_FLY_TOKEN", "bearer-token-env-var", "Streamable HTTP"]) {
       assert.ok(js.includes(needle), `app.js mentions ${needle}`);
     }
     assert.ok(!/innerHTML/.test(js), "snippets are set as text, never as HTML");
