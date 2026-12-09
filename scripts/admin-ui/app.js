@@ -372,6 +372,10 @@
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
       renderUsers(status.users);
+      if (status.warning) {
+        $("banner").textContent = status.warning;
+        $("banner").hidden = false;
+      }
       renderTools(await api("GET", "/api/tools"));
       renderLimits(await api("GET", "/api/limits"));
       setStatus("ok", "Connected");

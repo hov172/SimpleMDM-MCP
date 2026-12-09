@@ -139,6 +139,8 @@ textarea { font-family: var(--mono); font-size: .82rem; line-height: 1.6; resize
 
 .foot { text-align: center; color: var(--muted); font-size: .8rem; padding-top: .5rem; }
 
+.banner { position: fixed; top: 0; left: 0; right: 0; z-index: 20; margin: 0; padding: .75rem 1.25rem; background: var(--danger); color: #fff; font-weight: 550; text-align: center; }
+.banner[hidden] { display: none; }
 .toast { position: fixed; right: 1.25rem; bottom: 1.25rem; max-width: min(26rem, calc(100vw - 2.5rem)); padding: .8rem 1rem; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: .88rem; z-index: 30; }
 .toast.error { background: var(--danger); color: #fff; }
 .toast[hidden] { display: none; }

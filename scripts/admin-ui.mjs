@@ -194,10 +194,25 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     return result.ok;
   };
 
+  // The people list lives only on the computer that manages it. If this computer's list is empty but
+  // Fly already has people, saving would replace Fly's whole token set with just the new person and
+  // cut everyone else off. Refuse instead. Only checked when the local list is empty, so normal use
+  // makes no extra Fly call. Returns an error result, or undefined when it is safe to continue.
+  const OUT_OF_STEP = "Fly already has people, but this computer's list is empty. Copy reports/fly-users.txt from the computer that manages them into this folder, then restart the admin UI. Nothing was changed.";
+  const checkListMatchesFly = async current => {
+    if (current.length > 0) return undefined;
+    const listed = await runFly(flyBin, ["secrets", "list", "-a", app]);
+    if (!listed.ok) return { status: 502, body: { error: "Could not check Fly for existing people, so nothing was changed. Try again." } };
+    const flyHasPeople = listed.out.replace(ANSI_CODES, "").split("\n").some(line => line.trim().split(/\s+/)[0] === "MCP_HTTP_TOKENS");
+    return flyHasPeople ? { status: 409, body: { error: OUT_OF_STEP } } : undefined;
+  };
+
   const addUser = name =>
     serialized(async () => {
       if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
       const before = readRegistry(registry);
+      const unsafe = await checkListMatchesFly(before);
+      if (unsafe) return unsafe;
       if (before.some(e => e.name === name)) return { status: 409, body: { error: `"${name}" already exists.` } };
       const entry = { name, token: randomBytes(32).toString("hex") };
       const after = [...before, entry];
@@ -214,6 +229,8 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     serialized(async () => {
       if (!NAME_PATTERN.test(name)) return { status: 400, body: { error: "Invalid name." } };
       const before = readRegistry(registry);
+      const unsafe = await checkListMatchesFly(before);
+      if (unsafe) return unsafe;
       if (!before.some(e => e.name === name)) return { status: 404, body: { error: `No such user "${name}".` } };
       const after = before.filter(e => e.name !== name);
       writeRegistry(registry, after);
@@ -344,7 +361,12 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
 
   async function api(req, url) {
     const path = url.pathname;
-    if (req.method === "GET" && path === "/api/status") return { status: 200, body: { app, users: readRegistry(registry).map(e => e.name) } };
+    if (req.method === "GET" && path === "/api/status") {
+      const entries = readRegistry(registry);
+      const unsafe = await checkListMatchesFly(entries);
+      const warning = unsafe?.status === 409 ? OUT_OF_STEP : undefined;
+      return { status: 200, body: { app, users: entries.map(e => e.name), ...(warning ? { warning } : {}) } };
+    }
     if (req.method === "GET" && path === "/api/users") return { status: 200, body: { users: readRegistry(registry).map(e => e.name) } };
     if (req.method === "GET" && path === "/api/logs") {
       const result = await runFly(flyBin, ["logs", "-a", app, "--no-tail"]);
