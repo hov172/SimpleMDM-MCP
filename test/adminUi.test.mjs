@@ -15,6 +15,12 @@ if [ "$1 $2" = "secrets import" ]; then
   [ -n "$FAKE_FAIL" ] && { echo "boom" >&2; exit 1; }
   cat >> "$FAKE_DIR/secrets.in"; exit 0
 fi
+if [ "$1 $2" = "secrets list" ]; then
+  [ -n "$FAKE_LIST_FAIL" ] && { echo "boom" >&2; exit 1; }
+  printf 'NAME DIGEST CREATED AT\n'
+  [ -n "$FAKE_SECRETS_LIST" ] && printf '%s\n' "$FAKE_SECRETS_LIST"
+  exit 0
+fi
 if [ "$1" = "logs" ]; then
   if [ -n "$FAKE_ANSI" ]; then printf '\\033[2m2026-12-09\\033[0m app \\033[34minfo\\033[0m hello\\n'; exit 0; fi
   printf 'line one\\nline two\\n'; exit 0
@@ -30,6 +36,8 @@ function sandbox() {
   writeFileSync(join(dir, "fly.toml"), '[env]\n  MCP_TRANSPORT = "http"\n  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,generate_report"\n');
   process.env.FAKE_DIR = dir;
   delete process.env.FAKE_FAIL;
+  delete process.env.FAKE_LIST_FAIL;
+  delete process.env.FAKE_SECRETS_LIST;
   return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
 }
 
@@ -637,5 +645,59 @@ test("connect panel offers a client picker with a snippet per AI client", async 
       assert.ok(js.includes(needle), `app.js mentions ${needle}`);
     }
     assert.ok(!/innerHTML/.test(js), "snippets are set as text, never as HTML");
+  } finally { await admin.close(); }
+});
+
+const FLY_HAS_TOKENS = "MCP_HTTP_TOKENS abcdef0123456789 2026-12-09T00:00:00Z";
+
+test("guard: empty local list while Fly already has people refuses create and revoke, and changes nothing", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_SECRETS_LIST = FLY_HAS_TOKENS;
+    const created = await call("POST", "/api/users", { body: { name: "carol" } });
+    assert.equal(created.status, 409);
+    assert.match(created.json().error, /copy reports\/fly-users\.txt/i);
+    assert.ok(!existsSync(sb.registry), "no local list was written");
+    assert.ok(!sb.calls().includes("secrets import"), "nothing was sent to Fly");
+    assert.equal((await call("DELETE", "/api/users/carol")).status, 409, "revoke is refused too, not a misleading 404");
+  } finally { await admin.close(); }
+});
+
+test("guard: a Fly with no tokens lets the first person be created, and a non-empty list skips the check", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    assert.equal((await call("POST", "/api/users", { body: { name: "alice" } })).status, 201);
+    const checksBefore = (sb.calls().match(/secrets list/g) ?? []).length;
+    process.env.FAKE_SECRETS_LIST = FLY_HAS_TOKENS;
+    assert.equal((await call("POST", "/api/users", { body: { name: "bob" } })).status, 201, "a non-empty local list is trusted");
+    assert.equal((sb.calls().match(/secrets list/g) ?? []).length, checksBefore, "no extra Fly call once the list has people");
+  } finally { await admin.close(); }
+});
+
+test("guard: if Fly cannot be checked, nothing is changed", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_LIST_FAIL = "1";
+    const res = await call("POST", "/api/users", { body: { name: "carol" } });
+    assert.equal(res.status, 502);
+    assert.match(res.json().error, /could not check/i);
+    assert.ok(!existsSync(sb.registry));
+  } finally { await admin.close(); }
+});
+
+test("guard: the page is warned at load when this computer's list is out of step", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.equal((await call("GET", "/api/status")).json().warning, undefined);
+    process.env.FAKE_SECRETS_LIST = FLY_HAS_TOKENS;
+    assert.match((await call("GET", "/api/status")).json().warning, /copy reports\/fly-users\.txt/i);
+  } finally { await admin.close(); }
+});
+
+test("guard: the page shows the warning as a banner", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.match((await call("GET", "/", { key: "" })).text, /id="banner"[^>]*role="alert"/);
+    assert.ok((await call("GET", "/app.js", { key: "" })).text.includes("status.warning"));
   } finally { await admin.close(); }
 });

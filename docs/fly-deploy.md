@@ -299,6 +299,25 @@ show a person's token again; only the future server-side admin (hashed tokens) a
 checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
 shown, and the page has no way to display the current key.
 
+**Running the page from a second computer.** The people list (`reports/fly-users.txt`) exists only on
+the computer that manages it and is never committed. To use a second computer:
+
+1. Install Node.js 18 or newer and `flyctl` (see the sections above), then run `fly auth login`
+   with the same Fly account.
+2. Clone this repository.
+3. Copy `reports/fly-users.txt` from the first computer into the same folder, plus
+   `reports/fly-tool-lists.json` and `reports/fly-limits.json` if they exist. Move them through a
+   password manager or an encrypted transfer (the first file holds live tokens in plain text), then
+   run `chmod 600 reports/*`.
+4. Run `FLY_APP=<app> node scripts/admin-ui.mjs`, and check the people list matches the first
+   computer before you change anything.
+
+Keep the two computers in step: a person added on one is not in the other's file. A guard protects
+the worst case: if this computer's list is empty while Fly already has people, the page shows a red
+banner and refuses to create or revoke anyone (otherwise the update would replace Fly's whole token
+set with just the new person). The guard does not catch a list that is non-empty but out of date, so
+copy the file again after changes made elsewhere.
+
 **Tool access.** The page pre-fills the allow and deny lists from `fly.toml`. Saving stores your
 lists in `reports/fly-tool-lists.json` (gitignored) and applies them to Fly as the secrets
 `SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST`. Fly documents that secrets override
