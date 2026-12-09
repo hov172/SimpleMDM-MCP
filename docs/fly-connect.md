@@ -16,11 +16,13 @@ the server owner:
 ## For the owner: giving someone access
 
 1. Send the URL and the current token securely (not by plain email or chat).
-2. Tell them only **one client can be connected at a time**: if two people connect, the
-   newer one replaces the older one.
+2. Several people can be connected at the same time, each in their own session. Best
+   practice is one token per person (see "Per person tokens" in
+   [fly-deploy.md](./fly-deploy.md)) so each can be revoked separately.
 3. To revoke everyone, rotate the token (see "Operations" in
-   [fly-deploy.md](./fly-deploy.md)). There is one shared token, so rotating it
-   disconnects everybody and you hand out the new one.
+   [fly-deploy.md](./fly-deploy.md)). If you use a single shared token, rotating it
+   disconnects everybody and you hand out the new one. With per-person tokens, remove or
+   replace just that person's entry.
 
 ## 1. Check you can reach it
 
@@ -165,7 +167,8 @@ If it answers with real numbers, you're connected.
 | `401 unauthorized` | Wrong, mistyped, or rotated token. Ask the owner for the current one. |
 | Connection times out the first time | Server was asleep. Retry after ~10 seconds. |
 | `/mcp` shows failed | Check URL ends in `/mcp` and the header is exactly `Authorization: Bearer <TOKEN>` (one space, no quotes inside the value). |
-| You got disconnected | Someone else connected; only one session at a time. Reconnect (restart your client session). |
+| `404 unknown or expired session` / tools stop working after a while | Your session timed out (30 idle minutes) or the server restarted. Start a new client session. |
+| `503 too many active sessions` | The server is at its 25-session limit. Try again shortly or tell the owner. |
 | Tool calls return SimpleMDM errors | Server-side API key problem. Tell the owner; you can't fix it from your side. |
 | Write actions (wipe, lock, etc.) fail with 403 | By design: the server's SimpleMDM key is read-only. |
 

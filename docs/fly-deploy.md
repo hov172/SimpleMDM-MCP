@@ -14,8 +14,12 @@ over the internet with a bearer token. For the person *connecting*, see
 - `MCP_TRANSPORT=http` makes the server listen on `PORT` (default 8080) instead of stdio.
 - `POST /mcp` speaks MCP over Streamable HTTP and requires `Authorization: Bearer <MCP_HTTP_TOKEN>`.
 - `GET /healthz` returns `ok` with no auth (used by Fly health checks).
-- `MCP_HTTP_TOKEN` must be at least 32 characters or the server refuses to start.
-- **One MCP session at a time.** A new client connecting replaces the previous one.
+- **Tokens:** set `MCP_HTTP_TOKEN` (one shared token) and/or `MCP_HTTP_TOKENS`
+  (`name:token,name:token`, one per person). Every token must be at least 32 characters
+  or the server refuses to start. Names are letters, digits, `-` and `_` (max 32).
+- **Many people at once.** Each client gets its own independent MCP session (up to 25).
+  A session belongs to the token that opened it, and idle sessions expire after 30 minutes.
+  Logs show the token *name* when a session opens (never the token).
 
 ## Prerequisites
 
@@ -132,6 +136,19 @@ fly secrets set --stage -a <your-app> `
 
 On Linux and macOS, `openssl rand -hex 32` (shown above) is all you need.
 
+**Per person tokens (recommended for more than one user).** Give everyone their own
+token so you can revoke one person without disturbing the rest:
+
+```bash
+fly secrets set -a <your-app> \
+  MCP_HTTP_TOKENS="alice:$(openssl rand -hex 32),bob:$(openssl rand -hex 32)"
+```
+
+That value is hidden by Fly, so generate and record each token yourself first (for
+example `openssl rand -hex 32` once per person, kept in a password manager). To revoke
+one person, set the secret again without their entry. You can use `MCP_HTTP_TOKEN` and
+`MCP_HTTP_TOKENS` together; the shared one appears as the name `default`.
+
 Optional hardening env vars (set the same way): `SIMPLEMDM_TOOL_ALLOWLIST` to expose
 only chosen tools. See [tools.md](./tools.md) and [write-safety.md](./write-safety.md).
 
@@ -141,7 +158,8 @@ only chosen tools. See [tools.md](./tools.md) and [write-safety.md](./write-safe
 fly deploy -a <your-app> --ha=false
 ```
 
-`--ha=false` runs a single machine (the server only supports one session anyway).
+`--ha=false` runs a single machine. Sessions live in that machine's memory, so don't scale
+to several machines without sticky routing.
 
 ## 8. Verify
 
@@ -200,5 +218,8 @@ Then connect a real client and ask a question that calls SimpleMDM (see
   `PORT` unless you also change `internal_port`.
 - **401 on `/mcp`:** wrong or stale token, or the header isn't `Authorization: Bearer <token>`.
 - **400 "no active session":** the client sent a request before `initialize`. Reconnect.
-- **A second client kicks the first off:** expected; one session at a time.
+- **503 "too many active sessions":** the 25-session cap is full. Idle sessions expire after 30
+  minutes, or restart the app (`fly machine restart -a <your-app>`).
+- **404 "unknown or expired session":** the session timed out or the server restarted. The
+  client should reconnect (start a new session).
 - **SimpleMDM 401/403 in tool results:** the API key secret is wrong or lacks scope.

@@ -5,14 +5,57 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 
 const MIN_TOKEN_LENGTH = 32;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_SESSIONS = 25;
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+const DEFAULT_NAME = "default";
 
-/** Constant-time check of an `Authorization: Bearer <token>` header. */
-export function isAuthorized(header: string | undefined, token: string): boolean {
+export interface TokenEntry {
+  readonly name: string;
+  readonly token: string;
+}
+
+/**
+ * Build the token list from MCP_HTTP_TOKEN (one shared token, named "default") and
+ * MCP_HTTP_TOKENS (comma-separated `name:token` pairs, one per person).
+ */
+export function parseTokens(single: string | undefined, multi: string | undefined): TokenEntry[] {
+  const entries: TokenEntry[] = [];
+  if (single) entries.push({ name: DEFAULT_NAME, token: single });
+  for (const raw of (multi ?? "").split(",").map(s => s.trim()).filter(Boolean)) {
+    const cut = raw.indexOf(":");
+    if (cut < 0) throw new Error("MCP_HTTP_TOKENS entries must look like name:token.");
+    entries.push({ name: raw.slice(0, cut), token: raw.slice(cut + 1) });
+  }
+  if (entries.length === 0) throw new Error("Set MCP_HTTP_TOKEN or MCP_HTTP_TOKENS to enable HTTP mode.");
+  const names = new Set<string>();
+  for (const { name, token } of entries) {
+    if (!NAME_PATTERN.test(name)) throw new Error(`Invalid token name "${name}" (use letters, digits, - and _; max 32).`);
+    if (names.has(name)) throw new Error(`Duplicate token name "${name}".`);
+    names.add(name);
+    if (token.length < MIN_TOKEN_LENGTH) throw new Error(`Token "${name}" must be at least ${MIN_TOKEN_LENGTH} characters.`);
+  }
+  return entries;
+}
+
+/** Constant-time check of `Authorization: Bearer <token>` against every entry; returns the matching name. */
+export function authenticate(header: string | undefined, entries: readonly TokenEntry[]): string | undefined {
   const match = /^Bearer (.+)$/.exec(header ?? "");
-  if (!match) return false;
+  if (!match) return undefined;
   const given = Buffer.from(match[1]);
-  const want = Buffer.from(token);
-  return given.length === want.length && timingSafeEqual(given, want);
+  let found: string | undefined;
+  for (const { name, token } of entries) {
+    const want = Buffer.from(token);
+    if (given.length === want.length && timingSafeEqual(given, want)) found = name;
+  }
+  return found;
+}
+
+interface Session {
+  readonly owner: string;
+  readonly transport: StreamableHTTPServerTransport;
+  lastSeen: number;
 }
 
 function send(res: ServerResponse, status: number, body: string): void {
@@ -30,32 +73,57 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
+function isInitialize(body: unknown): boolean {
+  return typeof body === "object" && body !== null && (body as { method?: string }).method === "initialize";
+}
+
 /**
- * Serve the MCP server over Streamable HTTP, bearer-token protected.
- * ponytail: one active MCP session at a time (the server is a singleton);
- * a new `initialize` replaces the old session. Per-session servers if
- * several clients must connect concurrently.
+ * Serve the MCP server over Streamable HTTP, bearer-token protected, with one
+ * independent Server per client session so several people can connect at once.
+ * Sessions are tied to the token that created them and expire after 30 idle minutes.
  */
-export function startHttpServer(server: Server, token: string, port: number): HttpServer {
-  if (token.length < MIN_TOKEN_LENGTH) {
-    throw new Error(`MCP_HTTP_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters.`);
-  }
-  let transport: StreamableHTTPServerTransport | undefined;
+export function startHttpServer(makeServer: () => Server, tokens: readonly TokenEntry[], port: number): HttpServer {
+  if (tokens.length === 0) throw new Error("At least one token is required.");
+  const sessions = new Map<string, Session>();
+
+  const openSession = async (owner: string): Promise<StreamableHTTPServerTransport> => {
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      onsessioninitialized: id => {
+        sessions.set(id, { owner, transport, lastSeen: Date.now() });
+        console.error(`MCP session opened by "${owner}" (${sessions.size} active)`);
+      },
+    });
+    transport.onclose = () => {
+      if (transport.sessionId && sessions.delete(transport.sessionId)) {
+        console.error(`MCP session closed for "${owner}" (${sessions.size} active)`);
+      }
+    };
+    await makeServer().connect(transport);
+    return transport;
+  };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
     if (path !== "/mcp") return send(res, 404, "not found");
-    if (!isAuthorized(req.headers.authorization, token)) return send(res, 401, "unauthorized");
+    const caller = authenticate(req.headers.authorization, tokens);
+    if (!caller) return send(res, 401, "unauthorized");
+
+    const sessionId = req.headers["mcp-session-id"];
+    if (typeof sessionId === "string") {
+      const session = sessions.get(sessionId);
+      if (!session) return send(res, 404, "unknown or expired session; send initialize again");
+      if (session.owner !== caller) return send(res, 403, "session belongs to another token");
+      session.lastSeen = Date.now();
+      const body = req.method === "POST" ? await readJson(req) : undefined;
+      return session.transport.handleRequest(req, res, body);
+    }
 
     const body = req.method === "POST" ? await readJson(req) : undefined;
-    const isInit = typeof body === "object" && body !== null && (body as { method?: string }).method === "initialize";
-    if (isInit) {
-      await transport?.close().catch(() => undefined);
-      transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
-      await server.connect(transport);
-    }
-    if (!transport) return send(res, 400, "no active session; send initialize first");
+    if (!isInitialize(body)) return send(res, 400, "no session; send initialize first");
+    if (sessions.size >= MAX_SESSIONS) return send(res, 503, "too many active sessions; try again later");
+    const transport = await openSession(caller);
     await transport.handleRequest(req, res, body);
   };
 
@@ -65,6 +133,16 @@ export function startHttpServer(server: Server, token: string, port: number): Ht
       if (!res.headersSent) send(res, 500, "internal error");
     });
   });
+
+  const sweeper = setInterval(() => {
+    const cutoff = Date.now() - SESSION_IDLE_MS;
+    for (const session of [...sessions.values()]) {
+      if (session.lastSeen < cutoff) void session.transport.close();
+    }
+  }, SWEEP_INTERVAL_MS);
+  sweeper.unref();
+  http.on("close", () => clearInterval(sweeper));
+
   http.listen(port, "0.0.0.0");
   return http;
 }
