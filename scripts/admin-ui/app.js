@@ -130,24 +130,49 @@
     }
   }
 
+  // Setup text per AI client. Built from the person's URL and token and set as plain text only.
+  const SNIPPETS = {
+    "claude-code": d => d.command,
+    "claude-desktop": d =>
+      [
+        "Claude Desktop > Settings > Connectors > Add > Add custom connector",
+        `URL: ${d.url}`,
+        "Sign-in method: API key",
+        `Key: ${d.token}`,
+        "Send as: Authorization: Bearer   (paste only the token)",
+      ].join("\n"),
+    "claude-desktop-bridge": d =>
+      JSON.stringify({ mcpServers: { "simplemdm-fly": { command: "npx", args: ["-y", "mcp-remote", d.url, "--header", "Authorization:${AUTH_HEADER}"], env: { AUTH_HEADER: `Bearer ${d.token}` } } } }, null, 2),
+    codex: d => `export SIMPLEMDM_FLY_TOKEN="${d.token}"\ncodex mcp add simplemdm-fly --url ${d.url} --bearer-token-env-var SIMPLEMDM_FLY_TOKEN`,
+    other: d => `Transport: Streamable HTTP\nURL: ${d.url}\nHeader: Authorization: Bearer ${d.token}`,
+  };
+
+  function showSnippet() {
+    const box = $("reveal");
+    const details = { url: box.dataset.url ?? "", token: box.dataset.token ?? "", command: box.dataset.command ?? "" };
+    $("r-snippet").textContent = (SNIPPETS[$("r-client").value] ?? SNIPPETS["claude-code"])(details);
+  }
+
   function reveal(details) {
     $("r-url").textContent = details.url;
     $("r-token").textContent = details.token;
-    $("r-command").textContent = details.command;
     $("reveal").hidden = false;
     $("reveal-empty").hidden = true;
     $("reveal").dataset.token = details.token;
     $("reveal").dataset.person = details.name;
     $("reveal").dataset.command = details.command;
+    $("reveal").dataset.url = details.url;
+    showSnippet();
   }
 
   function hideReveal() {
     $("reveal").hidden = true;
     $("reveal-empty").hidden = false;
-    for (const id of ["r-url", "r-token", "r-command"]) $(id).textContent = "";
+    for (const id of ["r-url", "r-token", "r-snippet"]) $(id).textContent = "";
     delete $("reveal").dataset.token;
     delete $("reveal").dataset.person;
     delete $("reveal").dataset.command;
+    delete $("reveal").dataset.url;
   }
 
   function renderUsers(names) {
@@ -328,7 +353,8 @@
   $("allow-list").addEventListener("input", updateCounts);
   $("deny-list").addEventListener("input", updateCounts);
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));
-  $("copy-command").addEventListener("click", () => guarded(() => copy($("reveal").dataset.command ?? "", "Command")));
+  $("copy-snippet").addEventListener("click", () => guarded(() => copy($("r-snippet").textContent ?? "", "Setup steps")));
+  $("r-client").addEventListener("change", showSnippet);
   $("hide-reveal").addEventListener("click", hideReveal);
   $("refresh-logs").addEventListener("click", () => guarded(refreshLogs));
 

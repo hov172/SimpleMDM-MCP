@@ -285,7 +285,7 @@ set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries
 `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`, `FLY_LIMITS_FILE`). Run it from the repo root so it
 finds `fly.toml`.
 
-It lists people (and re-checks the list every 10 seconds while the tab is visible, so people added or removed with `fly-users.sh` appear without reloading), creates and revokes tokens, sets request limits, reveals a person's connect details, edits the tool
+It lists people (and re-checks the list every 10 seconds while the tab is visible, so people added or removed with `fly-users.sh` appear without reloading), creates and revokes tokens, sets request limits, reveals a person's connect details (with a picker that fills in the setup steps for Claude Code, Claude Desktop, Codex or another client), edits the tool
 allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no

@@ -618,3 +618,19 @@ test("page shows progress while a change is applied to Fly, and blocks double su
     assert.match(css, /prefers-reduced-motion/);
   } finally { await admin.close(); }
 });
+
+test("connect panel offers a client picker with a snippet per AI client", async () => {
+  const { admin, call } = await start();
+  try {
+    const html = (await call("GET", "/", { key: "" })).text;
+    assert.match(html, /<select id="r-client"/);
+    assert.match(html, /id="r-snippet"/);
+    assert.match(html, /id="copy-snippet"/);
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    for (const label of ["Claude Code", "Claude Desktop", "Codex", "Other client"]) assert.ok(html.includes(label), `picker lists ${label}`);
+    for (const needle of ["Add custom connector", "mcp-remote", "AUTH_HEADER", "codex mcp add", "SIMPLEMDM_FLY_TOKEN", "bearer-token-env-var", "Streamable HTTP"]) {
+      assert.ok(js.includes(needle), `app.js mentions ${needle}`);
+    }
+    assert.ok(!/innerHTML/.test(js), "snippets are set as text, never as HTML");
+  } finally { await admin.close(); }
+});
