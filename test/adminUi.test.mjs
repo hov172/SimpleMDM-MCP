@@ -15,7 +15,10 @@ if [ "$1 $2" = "secrets import" ]; then
   [ -n "$FAKE_FAIL" ] && { echo "boom" >&2; exit 1; }
   cat >> "$FAKE_DIR/secrets.in"; exit 0
 fi
-if [ "$1" = "logs" ]; then printf 'line one\\nline two\\n'; exit 0; fi
+if [ "$1" = "logs" ]; then
+  if [ -n "$FAKE_ANSI" ]; then printf '\\033[2m2026-12-09\\033[0m app \\033[34minfo\\033[0m hello\\n'; exit 0; fi
+  printf 'line one\\nline two\\n'; exit 0
+fi
 exit 0
 `;
 
@@ -285,4 +288,13 @@ test("tools: write endpoints keep the same origin and content-type protection", 
     assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] }, json: false })).status, 415);
     assert.equal((await call("PUT", "/api/tools", { body: { allow: [], deny: [] }, key: "" })).status, 401);
   } finally { await admin.close(); }
+});
+
+test("logs: terminal color codes from fly are stripped", async () => {
+  const { admin, call } = await start();
+  try {
+    process.env.FAKE_ANSI = "1";
+    const lines = (await call("GET", "/api/logs")).json().lines;
+    assert.deepEqual(lines, ["2026-12-09 app info hello"]);
+  } finally { delete process.env.FAKE_ANSI; await admin.close(); }
 });

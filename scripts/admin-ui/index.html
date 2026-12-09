@@ -4,62 +4,120 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>SimpleMDM MCP admin</title>
+  <meta name="color-scheme" content="light dark">
+  <title>SimpleMDM MCP · Admin</title>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <header>
-    <h1>SimpleMDM MCP admin</h1>
-    <p id="app-name" class="muted"></p>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+          <path d="M12 2.5 4 5.8v5.6c0 4.7 3.2 8.9 8 10.1 4.8-1.2 8-5.4 8-10.1V5.8L12 2.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="m8.6 12.2 2.4 2.4 4.4-4.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h1>SimpleMDM MCP</h1>
+          <p class="brand-sub">Remote access console</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="app-name" class="chip chip-mono" title="Fly app"></span>
+        <span id="status-pill" class="pill pill-idle"><span class="dot"></span><span id="status-text">Connecting</span></span>
+      </div>
+    </div>
   </header>
 
-  <main>
-    <p id="banner" class="banner" role="alert" hidden></p>
+  <main class="page">
+    <div class="intro">
+      <h2>Access control</h2>
+      <p>Manage who can reach your MCP server and which tools they can use. Changes apply to your Fly app and restart it, which ends live sessions.</p>
+    </div>
 
-    <section aria-labelledby="people-h">
-      <h2 id="people-h">People</h2>
-      <form id="add-form" autocomplete="off">
-        <label for="new-name">New person (letters, digits, - or _)</label>
-        <input id="new-name" name="name" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" required>
-        <button type="submit">Create token</button>
-      </form>
-      <ul id="users"></ul>
-      <p class="muted">Creating or revoking a token restarts the app and ends live sessions.</p>
-    </section>
+    <div class="grid">
+      <section class="card" aria-labelledby="people-h">
+        <div class="card-head">
+          <h3 id="people-h">People</h3>
+          <span id="user-count" class="badge">0</span>
+        </div>
+        <form id="add-form" class="inline-form" autocomplete="off">
+          <label class="sr-only" for="new-name">New person</label>
+          <input id="new-name" name="name" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" placeholder="Name, e.g. alice" required>
+          <button type="submit" class="btn btn-primary">Create token</button>
+        </form>
+        <p class="hint">Letters, digits, <code>-</code> and <code>_</code>, up to 32 characters.</p>
+        <ul id="users" class="people"></ul>
+      </section>
 
-    <section id="reveal" aria-labelledby="reveal-h" hidden>
-      <h2 id="reveal-h">Connect details</h2>
-      <p class="muted">Send these through a password manager, not chat or email.</p>
-      <dl>
-        <dt>URL</dt><dd id="r-url"></dd>
-        <dt>Token</dt><dd id="r-token"></dd>
-        <dt>Claude Code command</dt><dd id="r-command"></dd>
-      </dl>
-      <button id="copy-token" type="button">Copy token</button>
-      <button id="copy-command" type="button">Copy command</button>
-      <button id="hide-reveal" type="button">Hide</button>
-    </section>
+      <section class="card" aria-labelledby="reveal-h">
+        <div class="card-head">
+          <h3 id="reveal-h">Connect details</h3>
+        </div>
+        <div id="reveal-empty" class="empty">
+          <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.3-1.3A4 4 0 0 1 15 7Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <p>Create a token or choose <strong>Show</strong> on a person to see how they connect.</p>
+        </div>
+        <div id="reveal" hidden>
+          <p class="hint">Send this through a password manager, never chat or email.</p>
+          <dl class="kv">
+            <dt>Server URL</dt><dd id="r-url" class="mono"></dd>
+            <dt>Bearer token</dt><dd id="r-token" class="mono secret"></dd>
+            <dt>Claude Code command</dt><dd id="r-command" class="mono"></dd>
+          </dl>
+          <div class="actions">
+            <button id="copy-token" type="button" class="btn">Copy token</button>
+            <button id="copy-command" type="button" class="btn">Copy command</button>
+            <button id="hide-reveal" type="button" class="btn btn-ghost">Hide</button>
+          </div>
+        </div>
+      </section>
+    </div>
 
-    <section aria-labelledby="tools-h">
-      <h2 id="tools-h">Tool access</h2>
-      <p class="muted">One tool name or pattern per line; <code>*</code> matches anything (for example <code>get_*</code>). An empty allow list exposes every tool except the ones denied. Saving applies the lists to Fly and restarts the app.</p>
-      <p id="tools-source" class="muted"></p>
+    <section class="card" aria-labelledby="tools-h">
+      <div class="card-head">
+        <h3 id="tools-h">Tool access</h3>
+        <span id="tools-source" class="chip"></span>
+      </div>
+      <p class="hint">One tool name or pattern per line; <code>*</code> matches anything, for example <code>get_*</code>. An empty allow list exposes every tool except the ones denied.</p>
       <form id="tools-form" autocomplete="off">
-        <label for="allow-list">Allow (only these)</label>
-        <textarea id="allow-list" rows="6" spellcheck="false"></textarea>
-        <label for="deny-list">Deny (never these)</label>
-        <textarea id="deny-list" rows="6" spellcheck="false"></textarea>
-        <button type="submit">Save and apply</button>
-        <button id="reset-tools" type="button" class="danger">Reset to fly.toml defaults</button>
+        <div class="two-col">
+          <div class="field">
+            <label for="allow-list">Allow <span class="muted">only these</span> <span id="allow-count" class="badge">0</span></label>
+            <textarea id="allow-list" rows="8" spellcheck="false" placeholder="get_*&#10;list_*"></textarea>
+          </div>
+          <div class="field">
+            <label for="deny-list">Deny <span class="muted">never these</span> <span id="deny-count" class="badge">0</span></label>
+            <textarea id="deny-list" rows="8" spellcheck="false"></textarea>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary">Save and apply</button>
+          <button id="reset-tools" type="button" class="btn btn-danger-ghost">Reset to fly.toml defaults</button>
+        </div>
       </form>
     </section>
 
-    <section aria-labelledby="logs-h">
-      <h2 id="logs-h">Recent logs</h2>
-      <button id="refresh-logs" type="button">Refresh</button>
-      <pre id="logs" aria-live="polite"></pre>
+    <section class="card" aria-labelledby="logs-h">
+      <div class="card-head">
+        <h3 id="logs-h">Recent logs</h3>
+        <button id="refresh-logs" type="button" class="btn btn-sm">Refresh</button>
+      </div>
+      <div id="logs" class="terminal" role="log" aria-live="polite" tabindex="0"></div>
     </section>
+
+    <footer class="foot">Local console. It runs only on this computer and never handles your SimpleMDM API key.</footer>
   </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="confirm" class="dialog" aria-labelledby="confirm-title">
+    <h3 id="confirm-title">Are you sure?</h3>
+    <p id="confirm-text"></p>
+    <div class="actions end">
+      <button id="confirm-cancel" type="button" class="btn">Cancel</button>
+      <button id="confirm-ok" type="button" class="btn btn-danger">Confirm</button>
+    </div>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

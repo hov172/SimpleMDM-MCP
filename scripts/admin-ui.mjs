@@ -27,6 +27,7 @@ const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
 const MAX_BODY_BYTES = 4096;
 const LOG_LINES = 200;
+const ANSI_CODES = /\u001b\[[0-9;]*[A-Za-z]/g;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
 const STATIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "admin-ui");
 const STATIC_FILES = {
@@ -231,7 +232,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     if (req.method === "GET" && path === "/api/logs") {
       const result = await runFly(flyBin, ["logs", "-a", app, "--no-tail"]);
       if (!result.ok) return { status: 502, body: { error: "Could not read logs from Fly." } };
-      return { status: 200, body: { lines: result.out.split("\n").filter(Boolean).slice(-LOG_LINES) } };
+      return { status: 200, body: { lines: result.out.replace(ANSI_CODES, "").split("\n").filter(Boolean).slice(-LOG_LINES) } };
     }
     if (path === "/api/tools") {
       if (req.method === "GET") return { status: 200, body: currentTools() };
