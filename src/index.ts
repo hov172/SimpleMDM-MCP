@@ -4832,15 +4832,37 @@ export function createServer(): Server {
 // tools/list advertises (and what tools/call accepts). Unset/empty = every tool.
 // Purpose: local models (Ollama etc.) choke on the ~24k-token schema of all 300+
 // tools; a short allowlist brings the prompt down to a few hundred tokens.
+/** Glob match where `*` is any run of characters and everything else is literal. Two-pointer, no regex, so a hostile pattern cannot cause catastrophic backtracking. */
+function globMatch(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let mark = 0;
+  while (t < text.length) {
+    if (p < pattern.length && pattern[p] === "*") {
+      star = p++;
+      mark = t;
+    } else if (p < pattern.length && pattern[p] === text[t]) {
+      p++;
+      t++;
+    } else if (star >= 0) {
+      p = star + 1;
+      t = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === "*") p++;
+  return p === pattern.length;
+}
+
 export function filterTools(tools: Tool[], spec: string | undefined, denySpec?: string): { tools: Tool[]; unmatched: string[] } {
   const split = (v: string | undefined): string[] => (v ?? "").split(",").map(s => s.trim()).filter(Boolean);
-  const escape = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const toRegex = (p: string): RegExp => new RegExp("^" + p.split("*").map(escape).join(".*") + "$");
   const patterns = split(spec);
-  const allow = patterns.map(toRegex);
-  const deny = split(denySpec).map(toRegex);
-  const kept = tools.filter(t => (allow.length === 0 || allow.some(r => r.test(t.name))) && !deny.some(r => r.test(t.name)));
-  const unmatched = patterns.filter((_, i) => !tools.some(t => allow[i].test(t.name)));
+  const deny = split(denySpec);
+  const matches = (list: string[], name: string): boolean => list.some(p => globMatch(p, name));
+  const kept = tools.filter(t => (patterns.length === 0 || matches(patterns, t.name)) && !matches(deny, t.name));
+  const unmatched = patterns.filter(p => !tools.some(t => globMatch(p, t.name)));
   return { tools: kept, unmatched };
 }
 
@@ -4851,7 +4873,15 @@ if (EXPOSED.tools.length !== TOOLS.length) {
     (EXPOSED.unmatched.length ? `; patterns matching nothing: ${EXPOSED.unmatched.join(", ")}` : ""));
 }
 
-handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: EXPOSED.tools })));
+// Remote (HTTP) callers are read-only unless the operator sets MCP_HTTP_ALLOW_WRITES=true. This is a
+// second, explicit switch on top of SIMPLEMDM_ALLOW_WRITES, so enabling writes for local use never
+// silently gives every bearer-token holder write access. Read per call so it can be tested.
+const remoteWritesAllowed = (): boolean => process.env.MCP_HTTP_ALLOW_WRITES === "true";
+
+handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async (_req, extra) => {
+  const isRemote = Boolean(extra.authInfo?.clientId);
+  return { tools: isRemote && !remoteWritesAllowed() ? EXPOSED.tools.filter(t => !WRITE_TOOLS.has(t.name)) : EXPOSED.tools };
+}));
 
 handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const { name, arguments: args = {} } = req.params;
@@ -4860,6 +4890,9 @@ handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (
   }
   // Remote (HTTP) callers carry the name of the token they authenticated with.
   const caller = extra.authInfo?.clientId;
+  if (caller && WRITE_TOOLS.has(name) && !remoteWritesAllowed()) {
+    return { content: [{ type: "text", text: `Tool "${name}" is read-only for remote callers. The server operator must set MCP_HTTP_ALLOW_WRITES=true to allow writes over HTTP.` }], isError: true };
+  }
   if (caller) console.error(`[http] tool call: ${name} by "${caller}"`);
   if (caller && args.show_secrets) {
     return { content: [{ type: "text", text: "show_secrets is disabled for remote HTTP callers: it returns FileVault keys and device passwords. Use a local server for that." }], isError: true };

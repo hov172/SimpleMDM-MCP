@@ -11,6 +11,14 @@ const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const DEFAULT_NAME = "default";
+const AUTH_LOG_WINDOW_MS = 10_000;
+
+/** An error that maps to a specific HTTP status instead of a generic 500. */
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 export interface TokenEntry {
   readonly name: string;
@@ -60,7 +68,7 @@ interface Session {
 }
 
 function send(res: ServerResponse, status: number, body: string): void {
-  res.writeHead(status, { "content-type": "text/plain" }).end(body);
+  res.writeHead(status, { "content-type": "text/plain", "x-content-type-options": "nosniff", "cache-control": "no-store" }).end(body);
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -68,10 +76,15 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY_BYTES) throw new Error("Request body too large");
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, "request body too large");
     chunks.push(chunk as Buffer);
   }
-  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+  if (chunks.length === 0) return undefined;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "invalid JSON");
+  }
 }
 
 /** Attach the authenticated token name so tool handlers can see who is calling. */
@@ -105,6 +118,22 @@ export function startHttpServer(
   const idleMs = limits.idleMs ?? SESSION_IDLE_MS;
   const sweepMs = limits.sweepMs ?? SWEEP_INTERVAL_MS;
   const sessions = new Map<string, Session>();
+  let authFailures = 0;
+  let lastAuthReport = 0;
+
+  // Throttled so a probe cannot flood the logs. Never logs the attempted token. The client address
+  // is Fly's Fly-Client-IP header; whether a client can spoof it is not documented, so treat it as
+  // a hint, not proof.
+  const noteAuthFailure = (req: IncomingMessage): void => {
+    authFailures++;
+    const now = Date.now();
+    if (now - lastAuthReport < AUTH_LOG_WINDOW_MS) return;
+    const hint = String(req.headers["fly-client-ip"] ?? "");
+    const from = /^[0-9a-f:.]{3,45}$/i.test(hint) ? ` from ${hint}` : "";
+    console.error(`MCP auth failed${from} on ${req.method} /mcp (${authFailures} since last report)`);
+    authFailures = 0;
+    lastAuthReport = now;
+  };
 
   const openSession = async (owner: string): Promise<StreamableHTTPServerTransport> => {
     const transport = new StreamableHTTPServerTransport({
@@ -128,7 +157,10 @@ export function startHttpServer(
     if (path === "/healthz") return send(res, 200, "ok");
     if (path !== "/mcp") return send(res, 404, "not found");
     const caller = authenticate(req.headers.authorization, tokens);
-    if (!caller) return send(res, 401, "unauthorized");
+    if (!caller) {
+      noteAuthFailure(req);
+      return send(res, 401, "unauthorized");
+    }
 
     const sessionId = req.headers["mcp-session-id"];
     if (typeof sessionId === "string") {
@@ -149,6 +181,10 @@ export function startHttpServer(
 
   const http = createServer((req, res) => {
     handler(req, res).catch(err => {
+      if (err instanceof HttpError) {
+        if (!res.headersSent) send(res, err.status, err.message);
+        return;
+      }
       console.error(`HTTP error: ${err instanceof Error ? err.message : String(err)}`);
       if (!res.headersSent) send(res, 500, "internal error");
     });

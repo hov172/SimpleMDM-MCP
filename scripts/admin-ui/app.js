@@ -3,8 +3,9 @@
   "use strict";
 
   const params = new URLSearchParams(location.hash.slice(1));
-  const key = params.get("k") ?? "";
-  history.replaceState(null, "", location.pathname); // drop the key from the address bar and history
+  const code = params.get("c") ?? "";
+  let key = ""; // obtained by swapping the one-time code; kept only in this page's memory
+  history.replaceState(null, "", location.pathname); // drop the code from the address bar and history
 
   const $ = id => document.getElementById(id);
   const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
@@ -227,7 +228,11 @@
 
   (async () => {
     try {
-      if (!key) throw new Error("No admin key. Open the full URL printed in the terminal.");
+      if (!code) throw new Error("No link code. Open the link printed in the terminal.");
+      const swapped = await fetch("/api/exchange", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), credentials: "omit", cache: "no-store" });
+      const swappedBody = await swapped.json().catch(() => ({}));
+      if (!swapped.ok) throw new Error(swappedBody.error ?? "Could not open the admin session.");
+      key = swappedBody.key;
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
       renderUsers(status.users);

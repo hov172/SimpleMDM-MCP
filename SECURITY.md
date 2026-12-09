@@ -66,6 +66,8 @@ If you suspect a key has been exposed:
 `MCP_TRANSPORT=http` exposes the server on the network, so treat the bearer tokens like passwords:
 
 - Use a read-only SimpleMDM key and give each person their own token (`MCP_HTTP_TOKENS`) so access can be revoked individually.
-- Remote callers are refused `show_secrets`, and report tools that write files can be hidden with `SIMPLEMDM_TOOL_DENYLIST`.
+- Remote callers are refused `show_secrets`, are read-only unless the operator sets `MCP_HTTP_ALLOW_WRITES=true`, and report tools that write files can be hidden with `SIMPLEMDM_TOOL_DENYLIST`.
+- Failed token attempts are logged (throttled, never with the attempted token), and invalid JSON gets a 400.
+- Keep dependencies patched: CI runs `npm audit --omit=dev --audit-level=high`, and the example deploy workflow pins every action to a commit SHA.
 - Tokens do not expire. Rotate them when someone leaves, or periodically.
 - Never commit tokens, `reports/`, or `.env`. See [`docs/fly-deploy.md`](docs/fly-deploy.md).

@@ -209,3 +209,13 @@ test("example workflow references the documented secret and variable", () => {
   assert.match(yml, /vars\.FLY_APP/);
   assert.match(yml, /flyctl deploy --remote-only/);
 });
+
+test("every workflow action is pinned to a full commit SHA", async () => {
+  const { readdirSync } = await import("node:fs");
+  const files = [join(REPO, "examples/fly-deploy.workflow.yml"), ...readdirSync(join(REPO, ".github/workflows")).map(f => join(REPO, ".github/workflows", f))];
+  for (const file of files) {
+    for (const [, ref] of readFileSync(file, "utf8").matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)) {
+      assert.match(ref, /@[0-9a-f]{40}$/, `${file.replace(REPO, "")}: ${ref} must be pinned to a commit SHA`);
+    }
+  }
+});

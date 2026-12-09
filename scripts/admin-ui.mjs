@@ -3,7 +3,8 @@
 //
 //   FLY_APP=<app> node scripts/admin-ui.mjs [--no-open]
 //
-// Serves a small page on 127.0.0.1 (random port) and prints a URL containing a per-launch key.
+// Serves a small page on 127.0.0.1 (random port) and prints a one-time link. The link carries a
+// single-use code that the page swaps for a per-launch key held only in the page's memory.
 // It manages per-person MCP tokens through the same registry file as scripts/fly-users.sh
 // (reports/fly-users.txt) and applies them to Fly with `fly secrets import` over stdin.
 // It also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
@@ -23,9 +24,12 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
 const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
 const MAX_TOOL_PATTERNS = 300;
+const MAX_STARS = 6;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
+const REGISTRY_LINE = /^([A-Za-z0-9_-]{1,32}):([0-9a-f]{64})$/;
+const DEFAULT_BOOTSTRAP_TTL_MS = 2 * 60 * 1000;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const KEY_VAR = "SIMPLEMDM_API_KEY";
 const DEFAULT_API_URL = "https://a.simplemdm.com/api/v1";
@@ -45,7 +49,18 @@ const SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-resource-policy": "same-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
 };
+
+/** An error that maps to a specific HTTP status and a message that is safe to show. */
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
 
 const safeEqual = (a, b) => {
   const x = Buffer.from(String(a));
@@ -64,13 +79,15 @@ function runFly(flyBin, args, input) {
 
 function readRegistry(path) {
   if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter(line => line.includes(":"))
-    .map(line => {
-      const at = line.indexOf(":");
-      return { name: line.slice(0, at), token: line.slice(at + 1) };
-    });
+  const entries = [];
+  readFileSync(path, "utf8").split("\n").forEach((line, index) => {
+    if (line.trim() === "") return;
+    const match = REGISTRY_LINE.exec(line);
+    // The line itself is never echoed: it may be a corrupted secret.
+    if (!match) throw new HttpError(422, `The users file has an invalid entry on line ${index + 1}. Fix or remove it, then retry.`);
+    entries.push({ name: match[1], token: match[2] });
+  });
+  return entries;
 }
 
 function writeRegistry(path, entries) {
@@ -94,8 +111,8 @@ function normalizePatterns(value, label) {
   if (!Array.isArray(value)) throw Object.assign(new Error(`${label} must be a list.`), { status: 400 });
   const cleaned = [...new Set(value.map(v => (typeof v === "string" ? v.trim() : v)))];
   if (cleaned.length > MAX_TOOL_PATTERNS) throw Object.assign(new Error(`${label}: at most ${MAX_TOOL_PATTERNS} entries.`), { status: 400 });
-  const bad = cleaned.find(v => typeof v !== "string" || !TOOL_PATTERN.test(v));
-  if (bad !== undefined) throw Object.assign(new Error(`${label}: "${String(bad).slice(0, 40)}" is not a valid tool name or pattern (lowercase letters, digits, _ and *, max 80).`), { status: 400 });
+  const bad = cleaned.find(v => typeof v !== "string" || !TOOL_PATTERN.test(v) || v.split("*").length - 1 > MAX_STARS);
+  if (bad !== undefined) throw Object.assign(new Error(`${label}: "${String(bad).slice(0, 40)}" is not a valid tool name or pattern (lowercase letters, digits, _ and *, max 80 characters and ${MAX_STARS} wildcards).`), { status: 400 });
   return cleaned;
 }
 
@@ -113,16 +130,21 @@ function readBody(req) {
     });
     req.on("end", () => {
       try {
-        resolveBody(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {});
+        const value = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("not an object");
+        resolveBody(value);
       } catch {
-        reject(Object.assign(new Error("invalid JSON"), { status: 400 }));
+        reject(Object.assign(new Error("Body must be a JSON object."), { status: 400 }));
       }
     });
     req.on("error", reject);
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+  const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
+  let codeDeadline = Infinity;
+  let codeUsed = false;
   let queue = Promise.resolve();
   const serialized = task => {
     const next = queue.then(task, task);
@@ -160,6 +182,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         writeRegistry(registry, before);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
+      audit(`created token for "${name}"`);
       return { status: 201, body: connect(entry) };
     });
 
@@ -174,6 +197,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         writeRegistry(registry, before);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
+      audit(`revoked token for "${name}"`);
       return { status: 200, body: { removed: name } };
     });
 
@@ -216,6 +240,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         restoreTools(previous);
         return { status: 502, body: { error: "Fly rejected the update; the saved lists were not changed. Fly may be partly updated: save again to retry." } };
       }
+      audit(`saved tool lists (allow ${lists.allow.length}, deny ${lists.deny.length})`);
       return { status: 200, body: currentTools() };
     });
 
@@ -227,6 +252,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         restoreTools(previous);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
+      audit("reset tool lists to the fly.toml defaults");
       return { status: 200, body: currentTools() };
     });
 
@@ -245,6 +271,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       if (status === 401) return { status: 400, body: { error: "SimpleMDM rejected this key. Nothing was changed." } };
       if (status !== 200) return { status: 502, body: { error: `SimpleMDM answered HTTP ${status}. Nothing was changed.` } };
       if (!(await runFly(flyBin, ["secrets", "import", "-a", app], `${KEY_VAR}="${candidate}"\n`)).ok) return { status: 502, body: { error: "Fly rejected the update; the old key is still in place." } };
+      audit("replaced the SimpleMDM API key");
       return { status: 200, body: { replaced: true, at: new Date().toISOString() } };
     });
 
@@ -266,18 +293,37 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     if (req.method === "POST" && path === "/api/users") return addUser((await readBody(req)).name);
     const match = /^\/api\/users\/([^/]+)$/.exec(path);
     if (match) {
-      const name = decodeURIComponent(match[1]);
+      let name;
+      try {
+        name = decodeURIComponent(match[1]);
+      } catch {
+        return { status: 400, body: { error: "Invalid name." } };
+      }
       if (req.method === "GET") {
         const entry = NAME_PATTERN.test(name) ? readRegistry(registry).find(e => e.name === name) : undefined;
-        return entry ? { status: 200, body: connect(entry) } : { status: 404, body: { error: `No such user "${name}".` } };
+        if (!entry) return { status: 404, body: { error: `No such user "${name}".` } };
+        audit(`revealed token for "${name}"`);
+        return { status: 200, body: connect(entry) };
       }
       if (req.method === "DELETE") return removeUser(name);
     }
     return { status: 404, body: { error: "Not found." } };
   }
 
-  const server = createServer(async (req, res) => {
+  // One-time code -> key. The code (not the key) is what gets put on the browser's command line,
+  // so another local user reading the process list cannot learn the key. Single use, short-lived.
+  async function exchange(req) {
+    const body = await readBody(req);
+    const given = typeof body.code === "string" ? body.code : "";
+    const valid = !codeUsed && Date.now() <= codeDeadline && safeEqual(given, bootstrapCode);
+    if (!valid) return { status: 401, body: { error: "This link was already used or has expired. Start the admin UI again for a new one." } };
+    codeUsed = true;
+    audit("admin page opened (one-time code used)");
     touch();
+    return { status: 200, body: { key } };
+  }
+
+  const server = createServer(async (req, res) => {
     const send = (status, body, type = "application/json; charset=utf-8") => {
       res.writeHead(status, { ...SECURITY_HEADERS, "content-type": type, ...(status === 413 ? { connection: "close" } : {}) });
       res.end(typeof body === "string" ? body : JSON.stringify(body));
@@ -293,12 +339,19 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         return send(200, readFileSync(join(STATIC_DIR, file), "utf8"), type);
       }
       if (!url.pathname.startsWith("/api/")) return send(404, { error: "Not found." });
-      if (!safeEqual(req.headers["x-admin-key"] ?? "", key)) return send(401, { error: "Missing or wrong admin key. Use the URL printed in the terminal." });
+      const isExchange = url.pathname === "/api/exchange";
+      if (isExchange && (bootstrapCode === undefined || req.method !== "POST")) return send(404, { error: "Not found." });
+      if (!isExchange && !safeEqual(req.headers["x-admin-key"] ?? "", key)) return send(401, { error: "Missing or wrong admin key. Open the link printed in the terminal." });
       if (req.method !== "GET") {
         const origin = req.headers.origin;
         if (origin && !hosts.some(h => origin === `http://${h}`)) return send(403, { error: "Cross-origin request refused." });
         if ((req.method === "POST" || req.method === "PUT") && !String(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "Content-Type must be application/json." });
       }
+      if (isExchange) {
+        const exchanged = await exchange(req);
+        return send(exchanged.status, exchanged.body);
+      }
+      touch(); // only authenticated requests count as activity
       const result = await api(req, url);
       return send(result.status, result.body);
     } catch (error) {
@@ -313,6 +366,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       new Promise((ok, fail) => {
         server.once("error", fail);
         server.listen(port, "127.0.0.1", () => {
+          codeDeadline = Date.now() + bootstrapTtlMs;
           touch();
           ok({ port: server.address().port });
         });
@@ -338,6 +392,7 @@ async function main() {
     process.exit(1);
   }
   const key = randomBytes(24).toString("hex");
+  const bootstrapCode = randomBytes(24).toString("hex");
   const idleMs = Number(process.env.ADMIN_UI_IDLE_MINUTES ?? 30) * 60 * 1000;
   const admin = createAdminServer({
     app,
@@ -347,6 +402,7 @@ async function main() {
     flyToml: resolve("fly.toml"),
     apiUrl: process.env.SIMPLEMDM_API_URL ?? DEFAULT_API_URL,
     key,
+    bootstrapCode,
     idleMs,
     onIdle: async () => {
       console.log("Idle timeout reached; admin UI stopped.");
@@ -355,9 +411,9 @@ async function main() {
     },
   });
   const { port } = await admin.listen(Number(process.env.ADMIN_UI_PORT ?? 0));
-  const url = `http://127.0.0.1:${port}/#k=${key}`;
+  const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
   console.log(`Admin UI for ${app}: ${url}`);
-  console.log("Local only. Anyone with this URL can manage tokens, so do not share it. Ctrl-C to stop.");
+  console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
   if (!process.argv.includes("--no-open")) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});
 }
 
