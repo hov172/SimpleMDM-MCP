@@ -8,7 +8,7 @@ primary_region = "iad"
   PORT = "8080"
   # The report tools write under /app/reports, which is the volume below. Callers read the files back
   # with read_report_file or the signed links the tools return. To hide a tool, set
-  # SIMPLEMDM_TOOL_DENYLIST here (or per person on the admin page).
+  # SIMPLEMDM_TOOL_DENYLIST here (or on the admin page's tool lists card; lists apply to everyone).
 
 [http_service]
   internal_port = 8080
