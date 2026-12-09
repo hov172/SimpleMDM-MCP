@@ -19,7 +19,7 @@ const macFeed = JSON.parse(readFileSync(new URL("../fixtures/sofa-macos.json", i
 const iosFeed = JSON.parse(readFileSync(new URL("../fixtures/sofa-ios.json", import.meta.url)));
 const devices = JSON.parse(readFileSync(new URL("../fixtures/devices.json", import.meta.url)));
 
-const ACCOUNT = { name: "Sarah Lawrence College", total: 500, available: 57 };
+const ACCOUNT = { name: "Example College", total: 500, available: 57 };
 
 // ── scopeLabelOf ──────────────────────────────────────────────────────────────
 test("scopeLabelOf maps selectors and search to the legacy header wording", () => {
@@ -38,7 +38,7 @@ test("renderAuditMarkdown emits the Account line when account is provided", () =
   const t = buildMajorTables(macFeed, iosFeed);
   const ev = devices.map((d) => evaluateDevice(d, t));
   const md = renderAuditMarkdown(ev, aggregateCveDetail(ev, t), summarize(ev, aggregateCveDetail(ev, t)), t, "2026-06-07", { account: ACCOUNT });
-  assert.match(md, /Account: \*\*Sarah Lawrence College\*\* · licenses 443 used of 500/);
+  assert.match(md, /Account: \*\*Example College\*\* · licenses 443 used of 500/);
 });
 
 test("renderAuditMarkdown omits the Account line when no account (golden-safe)", () => {
@@ -51,7 +51,7 @@ test("renderAuditMarkdown omits the Account line when no account (golden-safe)",
 // ── Logs ──────────────────────────────────────────────────────────────────────
 test("renderDetailedReport emits the Account line when account is provided", () => {
   const md = renderDetailedReport([], null, "2026-01-01", {}, { account: ACCOUNT });
-  assert.match(md, /Account: \*\*Sarah Lawrence College\*\* • licenses 443 used of 500/);
+  assert.match(md, /Account: \*\*Example College\*\* • licenses 443 used of 500/);
 });
 
 test("renderDetailedReport omits the Account line when no account (golden-safe)", () => {
@@ -72,14 +72,14 @@ function writeInvReport(input, opts) {
 test("inventory flat report shows Account + real scope label + query", async () => {
   const input = { records: [], findings: [], dateStr: "2026-06-11", account: ACCOUNT, scopeLabel: "search (whole fleet)" };
   const md = await writeInvReport(input, { reportStyle: "flat", search: "model:*2015* seen:>=2026-01-01" });
-  assert.match(md, /Account: \*\*Sarah Lawrence College\*\* · licenses 443 used of 500/);
+  assert.match(md, /Account: \*\*Example College\*\* · licenses 443 used of 500/);
   assert.match(md, /Scope: search \(whole fleet\) · Query: `model:\*2015\* seen:>=2026-01-01`/);
 });
 
 test("inventory full report shows Account line", async () => {
   const input = { records: [], findings: [], dateStr: "2026-06-11", account: ACCOUNT, scopeLabel: "--all" };
   const md = await writeInvReport(input, {});
-  assert.match(md, /Account: \*\*Sarah Lawrence College\*\* · licenses 443 used of 500/);
+  assert.match(md, /Account: \*\*Example College\*\* · licenses 443 used of 500/);
 });
 
 test("inventory omits Account line + falls back to --all when account/scopeLabel absent (golden-safe)", async () => {
