@@ -14,7 +14,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { confineToReports, describeOutput, downloadUrl, linkTtlSeconds, listReportFiles, readReportChunk } from "./reportFiles.js";
+import { assertFreeSpace, confineToReports, confineToSubfolder, describeOutput, downloadUrl, hiddenReportPrefixes, linkTtlSeconds, listReportFiles, readReportChunk } from "./reportFiles.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +78,13 @@ const resolveReportPath = (p: string): string => p.startsWith("/") ? p : resolve
 const callerContext = new AsyncLocalStorage<{ remote: boolean }>();
 const isRemoteCall = (): boolean => callerContext.getStore()?.remote === true;
 /** A report folder named by a caller. Remote callers are confined to reports/; local callers keep any path. */
-const userReportPath = (p: string): string => (isRemoteCall() ? confineToReports(p) : resolveReportPath(p));
+const userReportPath = (p: string): string => {
+  if (!isRemoteCall()) return resolveReportPath(p);
+  assertFreeSpace();
+  return confineToSubfolder(p);
+};
+/** Folders of report tools that are turned off stay unreadable through the file tools. */
+const hiddenFolders = (): string[] => hiddenReportPrefixes(tool => EXPOSED_NAMES.has(tool));
 /** Names (and, for remote callers, signed links) for what a report tool wrote. Never fails the tool. */
 const describeSafe = async (dir: string): Promise<Record<string, unknown>> => {
   try { return { ...(await describeOutput(dir, { remote: isRemoteCall() })) }; } catch { return { output_dir: dir }; }
@@ -3796,7 +3802,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       // Restrict to reports/ so this cannot be used to read arbitrary paths.
       const inReports = (p: unknown, label: string): string => {
         const raw = String(p ?? "");
-        const full = resolveReportPath(raw);
+        const full = isRemoteCall() ? confineToReports(raw) : resolveReportPath(raw);
         const root = resolve(PKG_ROOT, "reports");
         if (full !== root && !full.startsWith(root + "/")) {
           throw new Error(`${label} must be a directory under reports/ (got "${raw}")`);
@@ -4217,6 +4223,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
         const ts = new Date();
         const dDate = ts.toISOString().slice(0, 10).replace(/-/g, "");
         const dTime = ts.toISOString().slice(11, 19).replace(/:/g, "");
+        if (isRemoteCall()) assertFreeSpace();
         const dynOutDir = resolveReportPath(`reports/dynamic-${dDate}-${dTime}`);
         const dynResult = await buildDynamicDossier(spec, { rows }).write(dynOutDir, { format, reportOnly });
         // Always-on bundle artifacts (manifest.sha256, <dir>.zip; xlsx if a report-table exists).
@@ -4299,6 +4306,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const now = new Date();
       const date = now.toISOString().slice(0, 10).replace(/-/g, "");
       const time = now.toISOString().slice(11, 19).replace(/:/g, "");
+      if (isRemoteCall()) assertFreeSpace();
       const outDir = resolveReportPath(`reports/${report}-${date}-${time}`);
 
       const generated = await runReport({ report, scope, format, reportOnly, outDir, search });
@@ -4306,7 +4314,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
     }
 
     case "list_report_files": {
-      const listed = listReportFiles(typeof args.dir === "string" && args.dir ? args.dir : undefined);
+      const listed = listReportFiles(typeof args.dir === "string" && args.dir ? args.dir : undefined, hiddenFolders());
       return {
         ...listed,
         ...(isRemoteCall() ? {
@@ -4319,7 +4327,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
     case "read_report_file": {
       const offset = args.offset === undefined ? 0 : Number(args.offset);
       const length = args.length === undefined ? undefined : Number(args.length);
-      return readReportChunk(String(args.path ?? ""), offset, length);
+      return readReportChunk(String(args.path ?? ""), offset, length, hiddenFolders());
     }
 
     case "recommend_fixes": {
