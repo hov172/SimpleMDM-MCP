@@ -2,7 +2,7 @@
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { startHttpServer, parseTokens } from "./httpTransport.js";
+import { startHttpServer, parseTokens, limitFromEnv, DEFAULT_RATE_LIMIT_PER_MIN, DEFAULT_AUTH_FAIL_PER_MIN } from "./httpTransport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -5021,7 +5021,10 @@ async function main(): Promise<void> {
 
   if (process.env.MCP_TRANSPORT === "http") {
     const tokens = parseTokens(process.env.MCP_HTTP_TOKEN, process.env.MCP_HTTP_TOKENS);
-    startHttpServer(createServer, tokens, Number(process.env.PORT ?? 8080));
+    startHttpServer(createServer, tokens, Number(process.env.PORT ?? 8080), {
+      rateLimitPerMin: limitFromEnv(process.env.MCP_HTTP_RATE_LIMIT, DEFAULT_RATE_LIMIT_PER_MIN),
+      authFailPerMin: limitFromEnv(process.env.MCP_HTTP_AUTH_FAIL_LIMIT, DEFAULT_AUTH_FAIL_PER_MIN),
+    });
   } else {
     await server.connect(new StdioServerTransport());
   }

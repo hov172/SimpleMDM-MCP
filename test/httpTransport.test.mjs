@@ -180,3 +180,35 @@ test("failed bearer attempts are logged (throttled) without the token", async ()
   assert.equal(lines.length, 1, `one throttled line, got: ${lines.join(" | ")}`);
   assert.ok(!logged.join("\n").includes("w".repeat(40)), "the attempted token is never logged");
 });
+
+test("per-token rate limit returns 429 with Retry-After, and is per token", async () => {
+  await withServer({ rateLimitPerMin: 3 }, async base => {
+    const a = await rpc(base, ALICE, INIT);
+    const statuses = [];
+    for (let i = 0; i < 4; i++) statuses.push((await rpc(base, ALICE, LIST, a.sessionId)).status);
+    assert.ok(statuses.includes(429), `got ${statuses}`);
+    const res = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${ALICE}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": a.sessionId }, body: JSON.stringify(LIST) });
+    assert.equal(res.status, 429);
+    assert.match(res.headers.get("retry-after"), /^\d+$/);
+    assert.equal((await rpc(base, BOB, INIT)).status, 200, "bob is unaffected");
+  });
+});
+
+test("rate limit 0 turns it off", async () => {
+  await withServer({ rateLimitPerMin: 0 }, async base => {
+    const a = await rpc(base, ALICE, INIT);
+    for (let i = 0; i < 10; i++) assert.equal((await rpc(base, ALICE, LIST, a.sessionId)).status, 200);
+  });
+});
+
+test("repeated failed auth from one source is throttled with 429, even for a later correct token", async () => {
+  await withServer({ authFailPerMin: 3 }, async base => {
+    const wrong = "w".repeat(40);
+    const send = token => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "fly-client-ip": "203.0.113.9" }, body: JSON.stringify(INIT) });
+    for (let i = 0; i < 3; i++) assert.equal((await send(wrong)).status, 401);
+    assert.equal((await send(wrong)).status, 429);
+    assert.equal((await send(ALICE)).status, 429, "blocked source stays blocked for the window");
+    const other = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${ALICE}`, "content-type": "application/json", accept: "application/json, text/event-stream", "fly-client-ip": "203.0.113.10" }, body: JSON.stringify(INIT) });
+    assert.equal(other.status, 200, "another source is fine");
+  });
+});

@@ -261,7 +261,7 @@ scripts/fly-users.sh remove alice   # revoke
 FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
 ```
 
-It lists people, creates and revokes tokens, reveals a person's connect details, edits the tool
+It lists people, creates and revokes tokens, sets request limits, reveals a person's connect details, edits the tool
 allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 is a one-time link (it works once and for two minutes; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
@@ -345,6 +345,8 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `SIMPLEMDM_API_KEY` | secret | Your SimpleMDM key. Use a read-only key. |
 | `MCP_HTTP_TOKEN` | secret | One shared bearer token (min 32 chars); appears in logs as `default`. |
 | `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Manage with `scripts/fly-users.sh` or `.ps1`. |
+| `MCP_HTTP_RATE_LIMIT` | secret or `fly.toml` | Requests per minute per token, default 120, `0` = off. Over the limit gets `429` with `Retry-After`. Editable on the admin page. |
+| `MCP_HTTP_AUTH_FAIL_LIMIT` | secret or `fly.toml` | Failed bearer attempts per minute per source address before that address is blocked for the rest of the minute, default 10, `0` = off. The address comes from Fly's `Fly-Client-IP` header. |
 | `MCP_HTTP_ALLOW_WRITES` | secret or `fly.toml` | Leave unset. Remote callers are read-only by default: write tools are hidden and refused. Set `true` only if you deliberately want bearer-token holders to reach the write tools (they still need `SIMPLEMDM_ALLOW_WRITES=true` and a write-capable SimpleMDM key). |
 | `MCP_TRANSPORT` | `fly.toml` | Must be `http` for Fly. Already set. |
 | `PORT` | `fly.toml` | Must match `internal_port` (8080). Already set. |

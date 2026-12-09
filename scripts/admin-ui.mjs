@@ -28,6 +28,11 @@ const MAX_STARS = 6;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
+const RATE_VAR = "MCP_HTTP_RATE_LIMIT";
+const AUTH_FAIL_VAR = "MCP_HTTP_AUTH_FAIL_LIMIT";
+const DEFAULT_RATE = 120;
+const DEFAULT_AUTH_FAIL = 10;
+const MAX_LIMIT = 10_000;
 const REGISTRY_LINE = /^([A-Za-z0-9_-]{1,32}):([0-9a-f]{64})$/;
 const DEFAULT_BOOTSTRAP_TTL_MS = 2 * 60 * 1000;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
@@ -107,6 +112,22 @@ function readTomlDefaults(path) {
   return defaults;
 }
 
+function readConcurrency(path) {
+  if (!path || !existsSync(path)) return null;
+  const block = /\[http_service\.concurrency\]([^[]*)/.exec(readFileSync(path, "utf8"));
+  if (!block) return null;
+  const num = name => Number(new RegExp(`^\\s*${name}\\s*=\\s*(\\d+)`, "m").exec(block[1])?.[1]);
+  const type = /^\s*type\s*=\s*"([a-z]+)"/m.exec(block[1])?.[1];
+  return { type, soft: num("soft_limit") || null, hard: num("hard_limit") || null };
+}
+
+function wholeNumber(value, label) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_LIMIT) {
+    throw Object.assign(new Error(`${label} must be a whole number from 0 to ${MAX_LIMIT} (0 turns it off).`), { status: 400 });
+  }
+  return value;
+}
+
 function normalizePatterns(value, label) {
   if (!Array.isArray(value)) throw Object.assign(new Error(`${label} must be a list.`), { status: 400 });
   const cleaned = [...new Set(value.map(v => (typeof v === "string" ? v.trim() : v)))];
@@ -141,7 +162,7 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
   let codeDeadline = Infinity;
   let codeUsed = false;
@@ -256,6 +277,49 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       return { status: 200, body: currentTools() };
     });
 
+  const currentLimits = () => {
+    const concurrency = readConcurrency(flyToml);
+    const base = { concurrency, defaults: { rate: DEFAULT_RATE, authFail: DEFAULT_AUTH_FAIL } };
+    if (!existsSync(limitsFile)) return { rate: DEFAULT_RATE, authFail: DEFAULT_AUTH_FAIL, source: "defaults", ...base };
+    const saved = JSON.parse(readFileSync(limitsFile, "utf8"));
+    return { rate: saved.rate, authFail: saved.authFail, source: "saved", ...base };
+  };
+
+  const restoreLimits = previous => {
+    if (previous === undefined) {
+      if (existsSync(limitsFile)) unlinkSync(limitsFile);
+    } else {
+      writeFileSync(limitsFile, previous, { mode: 0o600 });
+    }
+  };
+
+  const saveLimits = body =>
+    serialized(async () => {
+      const limits = { rate: wholeNumber(body.rate, "Requests per minute"), authFail: wholeNumber(body.authFail, "Failed sign-ins per minute") };
+      const previous = existsSync(limitsFile) ? readFileSync(limitsFile, "utf8") : undefined;
+      mkdirSync(dirname(limitsFile), { recursive: true });
+      writeFileSync(limitsFile, JSON.stringify(limits, null, 2) + "\n", { mode: 0o600 });
+      const imported = await runFly(flyBin, ["secrets", "import", "-a", app], `${RATE_VAR}="${limits.rate}"\n${AUTH_FAIL_VAR}="${limits.authFail}"\n`);
+      if (!imported.ok) {
+        restoreLimits(previous);
+        return { status: 502, body: { error: "Fly rejected the update; the saved limits were not changed." } };
+      }
+      audit(`saved limits (rate ${limits.rate}/min, failed sign-ins ${limits.authFail}/min)`);
+      return { status: 200, body: currentLimits() };
+    });
+
+  const resetLimits = () =>
+    serialized(async () => {
+      const previous = existsSync(limitsFile) ? readFileSync(limitsFile, "utf8") : undefined;
+      restoreLimits(undefined);
+      if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, RATE_VAR, AUTH_FAIL_VAR])).ok) {
+        restoreLimits(previous);
+        return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
+      }
+      audit("reset limits to the defaults");
+      return { status: 200, body: currentLimits() };
+    });
+
   // Write-only: the key is checked, sent to Fly over stdin, and forgotten. It is never stored,
   // logged, echoed, or readable through any endpoint.
   const replaceKey = candidate =>
@@ -285,6 +349,11 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       return { status: 200, body: { lines: result.out.replace(ANSI_CODES, "").split("\n").filter(Boolean).slice(-LOG_LINES) } };
     }
     if (path === "/api/key" && req.method === "PUT") return replaceKey((await readBody(req)).key);
+    if (path === "/api/limits") {
+      if (req.method === "GET") return { status: 200, body: currentLimits() };
+      if (req.method === "PUT") return saveLimits(await readBody(req));
+      if (req.method === "DELETE") return resetLimits();
+    }
     if (path === "/api/tools") {
       if (req.method === "GET") return { status: 200, body: currentTools() };
       if (req.method === "PUT") return saveTools(await readBody(req));
@@ -399,6 +468,7 @@ async function main() {
     flyBin,
     registry: resolve(process.env.FLY_USERS_FILE ?? join("reports", "fly-users.txt")),
     toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
+    limitsFile: resolve(process.env.FLY_LIMITS_FILE ?? join("reports", "fly-limits.json")),
     flyToml: resolve("fly.toml"),
     apiUrl: process.env.SIMPLEMDM_API_URL ?? DEFAULT_API_URL,
     key,
