@@ -529,3 +529,44 @@ test("limits: a Fly failure rolls back the saved file", async () => {
     assert.ok(!existsSync(sb.limits));
   } finally { await admin.close(); }
 });
+
+test("exchange with a PIN: needs both the code and the PIN", async () => {
+  const code = "e".repeat(48);
+  const { admin, call } = await start({ bootstrapCode: code, bootstrapPin: "482913" });
+  try {
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "" })).status, 401, "code alone is not enough");
+    assert.equal((await call("POST", "/api/exchange", { body: { code, pin: "000000" }, key: "" })).status, 401);
+    assert.equal((await call("POST", "/api/exchange", { body: { code: "x".repeat(48), pin: "482913" }, key: "" })).status, 401, "PIN alone is not enough");
+    const ok = await call("POST", "/api/exchange", { body: { code, pin: "482913" }, key: "" });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json().key, KEY);
+  } finally { await admin.close(); }
+});
+
+test("exchange with a PIN: three wrong PINs burn the code even if the right PIN follows", async () => {
+  const code = "f".repeat(48);
+  const lines = [];
+  const { admin, call } = await start({ bootstrapCode: code, bootstrapPin: "482913", log: l => lines.push(l) });
+  try {
+    const first = await call("POST", "/api/exchange", { body: { code, pin: "111111" }, key: "" });
+    assert.equal(first.status, 401);
+    assert.equal(first.json().attemptsLeft, 2);
+    assert.equal((await call("POST", "/api/exchange", { body: { code, pin: "222222" }, key: "" })).json().attemptsLeft, 1);
+    const last = await call("POST", "/api/exchange", { body: { code, pin: "333333" }, key: "" });
+    assert.equal(last.status, 401);
+    assert.match(last.json().error, /Start the admin UI again/);
+    assert.equal((await call("POST", "/api/exchange", { body: { code, pin: "482913" }, key: "" })).status, 401, "burned");
+    const text = lines.join("\n");
+    assert.match(text, /wrong PIN/i);
+    assert.ok(!text.includes("482913") && !text.includes("111111"), "PINs are never logged");
+  } finally { await admin.close(); }
+});
+
+test("page asks for the PIN before opening a session", async () => {
+  const { admin, call } = await start();
+  try {
+    const html = (await call("GET", "/", { key: "" })).text;
+    assert.match(html, /id="pin-dialog"/);
+    assert.match(html, /id="pin-input"[^>]*inputmode="numeric"/);
+  } finally { await admin.close(); }
+});
