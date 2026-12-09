@@ -7,6 +7,6 @@ if [ "$(id -u)" = "0" ]; then
   if [ -n "$FLY_APP_NAME" ]; then
     chown node:node /app/reports
   fi
-  exec su-exec node "$@"
+  HOME=/home/node exec su-exec node "$@"
 fi
 exec "$@"

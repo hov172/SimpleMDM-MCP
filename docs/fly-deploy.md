@@ -417,6 +417,8 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `SIMPLEMDM_TOOL_DENYLIST` | `fly.toml` or secret | Hide these tools (names or `*` globs). Not set by default: all report tools are available. |
 | `MCP_PUBLIC_URL` | `fly.toml` or secret | Base URL used in download links. Defaults to `https://<app>.fly.dev` (Fly sets `FLY_APP_NAME`). |
 | `MCP_DOWNLOAD_TTL_SECONDS` | `fly.toml` or secret | How long a download link works: default 900 (15 minutes), allowed 60 to 3600. |
+| `MCP_REPORTS_MIN_FREE_MB` | `fly.toml` or secret | Refuse a remote report run below this much free space on the volume. Default 100. |
+| `MCP_ARCHIVE_MAX_MB` | `fly.toml` or secret | Skip the `.tar.gz` archive for folders larger than this. Default 100. |
 | `MCP_REPORTS_DIR` | testing | Overrides the reports folder. Leave unset; on Fly it is `/app/reports`, the volume. |
 
 ## Reports and files
@@ -441,9 +443,13 @@ How a person gets a file, whichever AI client they use:
    link can download that file until it expires, so treat a link like the file itself. Links stop
    working when the app restarts.
 
-`list_report_files` shows what is on the volume and how much space is free. Nothing deletes old
-reports for you: check free space now and then and remove old folders with
-`fly ssh console -C "rm -rf /app/reports/<folder>"`, run by you.
+`list_report_files` shows what is on the volume and how much space is free. A remote run is refused
+when less than 100 MB is free (`MCP_REPORTS_MIN_FREE_MB`), so one caller cannot fill the disk and stop
+every report tool. Nothing deletes old reports for you: remove old folders with
+`fly ssh console -C "rm -rf /app/reports/<folder>"`, run by you. A run must use its own subfolder,
+not `reports/` itself, and the `.tar.gz` archive is skipped for folders over 100 MB
+(`MCP_ARCHIVE_MAX_MB`). If you turn a report tool off, the folders it created earlier stop being
+readable through `list_report_files` and `read_report_file` too.
 
 **Who can see what.** Every person with a token can run these tools and read every file, including
 profile contents from `run_config_backup` (which can hold Wi-Fi passwords or certificates). Tool

@@ -217,3 +217,78 @@ test("remote: file tools and report folders cannot reach outside reports/", asyn
     assert.equal((await call("run_report_diff", { before_dir: "/etc", after_dir: "/tmp" })).isError, true);
   });
 });
+
+// ── hardening from the security review ───────────────────────────────────────
+test("remote: out_dir may not be the reports root itself (it would archive the whole volume)", async () => {
+  await withRemote(async ({ call }) => {
+    for (const tool of ["run_fleet_audit", "run_inventory_report", "run_config_backup", "run_device_logs_audit"]) {
+      for (const dir of ["reports", root, "."]) {
+        const res = await call(tool, { out_dir: dir });
+        assert.equal(res.isError, true, `${tool} ${dir}`);
+        assert.match(res.text, /subfolder|inside the reports/i, `${tool} ${dir}`);
+      }
+    }
+  });
+});
+
+test("remote: report runs are refused when the volume is nearly full", async () => {
+  process.env.MCP_REPORTS_MIN_FREE_MB = "999999999";
+  try {
+    await withRemote(async ({ call }) => {
+      const res = await call("run_config_backup", { out_dir: "audit-room" });
+      assert.equal(res.isError, true);
+      assert.match(res.text, /not enough free space/i);
+    });
+  } finally { delete process.env.MCP_REPORTS_MIN_FREE_MB; }
+});
+
+test("confineToReports: a dangling symlink inside reports/ is refused, not treated as a new folder", () => {
+  symlinkSync(join(outside, "not-there"), join(root, "dangling"));
+  assert.throws(() => rf.confineToReports("dangling"), /reports/i);
+  assert.throws(() => rf.confineToReports("dangling/sub"), /reports/i);
+});
+
+test("readReportChunk: tiny pages and invalid UTF-8 always make progress and never repeat or skip bytes", () => {
+  writeFileSync(join(root, "multi.txt"), "€€€€");        // 12 bytes, 3 per character
+  let offset = 0, text = "", guard = 0;
+  while (offset !== null && guard++ < 50) {
+    const part = rf.readReportChunk("multi.txt", offset, 1);
+    assert.ok(part.next_offset === null || part.next_offset > offset, "offset advances");
+    text += part.content; offset = part.next_offset;
+  }
+  assert.equal(text, "€€€€");
+  writeFileSync(join(root, "bad.txt"), Buffer.from([0x61, 0xff, 0xfe, 0x62, 0xe2, 0x82]));
+  let o = 0, seen = 0; guard = 0;
+  while (o !== null && guard++ < 50) { const part = rf.readReportChunk("bad.txt", o, 2); assert.ok(part.next_offset === null || part.next_offset > o); seen++; o = part.next_offset; }
+  assert.ok(seen >= 1 && guard < 50);
+});
+
+test("describeOutput: no archive for a huge folder, and no partial archive is left behind", async () => {
+  mkdirSync(join(root, "huge"), { recursive: true });
+  for (let i = 0; i < 12; i++) writeFileSync(join(root, "huge", `h${i}.txt`), "x".repeat(2000));
+  process.env.MCP_ARCHIVE_MAX_MB = "0.00001";
+  try {
+    const out = await rf.describeOutput(join(root, "huge"), { remote: true });
+    assert.equal(out.archive, undefined);
+    assert.ok(!out.output_files.some(f => f.path.endsWith(".tmp") || f.path.endsWith("_all-files.tar.gz")));
+  } finally { delete process.env.MCP_ARCHIVE_MAX_MB; }
+});
+
+test("file tools hide the folders of report tools that are turned off", async () => {
+  mkdirSync(join(root, "config-backup-2026-01-01"), { recursive: true });
+  writeFileSync(join(root, "config-backup-2026-01-01", "manifest.json"), "{}");
+  const hidden = rf.hiddenReportPrefixes(tool => tool !== "run_config_backup");
+  assert.deepEqual(hidden, ["config-backup-"]);
+  assert.ok(!rf.listReportFiles(undefined, hidden).files.some(f => f.path.startsWith("config-backup-")));
+  assert.throws(() => rf.readReportChunk("config-backup-2026-01-01/manifest.json", 0, 100, hidden), /not available/i);
+  assert.throws(() => rf.listReportFiles("config-backup-2026-01-01", hidden), /not available/i);
+  assert.deepEqual(rf.hiddenReportPrefixes(() => true), []);
+  assert.ok(rf.listReportFiles(undefined, []).files.some(f => f.path.startsWith("config-backup-")));
+});
+
+test("remote: run_report_diff refuses a symlinked folder", async () => {
+  await withRemote(async ({ call }) => {
+    const res = await call("run_report_diff", { before_dir: "escape", after_dir: "audit-1" });
+    assert.equal(res.isError, true);
+  });
+});

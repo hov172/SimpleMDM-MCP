@@ -6,12 +6,11 @@
 //   - `read_report_file` pages any file through the normal tool channel (text, or base64 for binary),
 //   - `download_links` are short-lived signed URLs a person can open in a browser (no bearer token).
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
+import { closeSync, createReadStream, lstatSync, openSync, readSync, readdirSync, realpathSync, renameSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { dirname, basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { StringDecoder } from "node:string_decoder";
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_LISTED = 500;
@@ -56,7 +55,7 @@ export function confineToReports(input: string): string {
   const raw = String(input ?? "");
   const fail = (): never => { throw new Error("Path must be a file or folder inside the reports/ folder."); };
   if (raw === "" || raw.includes("\0")) return fail();
-  const absolute = raw.startsWith("/") ? raw : resolve(root, raw.replace(/^reports\//, ""));
+  const absolute = raw.startsWith("/") ? raw : resolve(root, raw === "reports" ? "." : raw.replace(/^reports\//, ""));
   let real = resolve(absolute);
   // Follow symlinks on the part that exists; a not-yet-created output folder is checked by its parent.
   let tail = "";
@@ -65,6 +64,10 @@ export function confineToReports(input: string): string {
       real = join(realpathSync(real), tail);
       break;
     } catch {
+      // A dangling symlink is not "a folder to create": following it would leave the reports folder.
+      let isLink = false;
+      try { isLink = lstatSync(real).isSymbolicLink(); } catch { /* nothing there at all */ }
+      if (isLink) return fail();
       const parent = dirname(real);
       if (parent === real) return fail();
       tail = join(basename(real), tail);
@@ -73,6 +76,34 @@ export function confineToReports(input: string): string {
   }
   return insideRoot(real, root) ? real : fail();
 }
+
+/** Like confineToReports, but not the reports folder itself: a run needs its own subfolder. */
+export function confineToSubfolder(input: string): string {
+  const full = confineToReports(input);
+  if (full === realpathSync(reportsRoot())) throw new Error("Choose a subfolder inside the reports/ folder, not reports/ itself.");
+  return full;
+}
+
+/** Refuse to start a run when the volume is nearly full, so one caller cannot wedge every report tool. */
+export function assertFreeSpace(): void {
+  const floorMb = Number(process.env.MCP_REPORTS_MIN_FREE_MB ?? 100);
+  let freeBytes: number;
+  try { const fs = statfsSync(realpathSync(reportsRoot())); freeBytes = Number(fs.bavail) * Number(fs.bsize); } catch { return; }
+  if (freeBytes < floorMb * 1024 * 1024) {
+    throw new Error(`Not enough free space in the reports/ folder (${Math.floor(freeBytes / 1048576)} MB free, ${floorMb} MB needed). Remove old report folders, then try again.`);
+  }
+}
+
+// Report folders by the tool that creates them. When that tool is turned off, its old files are not
+// readable through the file tools either.
+const FOLDER_OWNERS: Array<[string, string]> = [
+  ["config-backup-", "run_config_backup"], ["audit-", "run_fleet_audit"], ["logs-audit-", "run_device_logs_audit"],
+  ["inventory-", "run_inventory_report"], ["dynamic-", "generate_report"],
+];
+export const hiddenReportPrefixes = (isExposed: (tool: string) => boolean): string[] =>
+  FOLDER_OWNERS.filter(([, tool]) => !isExposed(tool)).map(([prefix]) => prefix);
+const isHidden = (rel: string, hidden: readonly string[]): boolean => hidden.some(prefix => rel.startsWith(prefix));
+const notAvailable = (): never => { throw new Error("That report folder is not available: the tool that creates it is turned off on this server."); };
 
 const relativeName = (full: string): string => full.slice(realpathSync(reportsRoot()).length + 1).split(sep).join("/");
 
@@ -92,10 +123,12 @@ function walk(dir: string, depth: number, out: ReportFile[]): void {
   }
 }
 
-export function listReportFiles(subdir?: string): { files: ReportFile[]; truncated: boolean; free_bytes?: number } {
+export function listReportFiles(subdir?: string, hidden: readonly string[] = []): { files: ReportFile[]; truncated: boolean; free_bytes?: number } {
   const base = subdir ? confineToReports(subdir) : realpathSync(reportsRoot());
+  if (subdir && isHidden(relativeName(base), hidden)) notAvailable();
   const files: ReportFile[] = [];
   walk(base, 0, files);
+  for (let i = files.length - 1; i >= 0; i--) if (isHidden(files[i].path, hidden)) files.splice(i, 1);
   files.sort((a, b) => (a.modified < b.modified ? 1 : -1));
   let free: number | undefined;
   try { const fs = statfsSync(base); free = Number(fs.bavail) * Number(fs.bsize); } catch { /* not supported here */ }
@@ -105,28 +138,45 @@ export function listReportFiles(subdir?: string): { files: ReportFile[]; truncat
 export interface Chunk { path: string; encoding: "utf8" | "base64"; offset: number; total_bytes: number; next_offset: number | null; content: string }
 
 /** One page of a file. Text is returned as text (never cut inside a character); anything else as base64. */
-export function readReportChunk(rel: string, offset = 0, length = DEFAULT_CHUNK): Chunk {
+export function readReportChunk(rel: string, offset = 0, length = DEFAULT_CHUNK, hidden: readonly string[] = []): Chunk {
   if (!Number.isInteger(offset) || offset < 0) throw new Error("offset must be a whole number of bytes, 0 or more.");
   if (!Number.isInteger(length) || length < 1) throw new Error("length must be a whole number of bytes, 1 or more.");
   const full = confineToReports(rel);
-  if (lstatSync(full).isSymbolicLink() || !statSync(full).isFile()) throw new Error("That path is not a file in the reports/ folder.");
-  const total = statSync(full).size;
+  if (isHidden(relativeName(full), hidden)) notAvailable();
+  let total: number;
+  try {
+    if (!statSync(full).isFile()) throw new Error("not a file");
+    total = statSync(full).size;
+  } catch {
+    throw new Error("That path is not a file in the reports/ folder.");
+  }
   const isText = extname(full).toLowerCase() in TEXT_TYPES;
-  // Base64 expands by a third, so keep the encoded page near the same size.
-  const wanted = Math.min(length, MAX_CHUNK, isText ? MAX_CHUNK : Math.floor(MAX_CHUNK * 0.75));
+  // Base64 expands by a third, so keep the encoded page near the same size. A text page is at least
+  // 8 bytes so a multi-byte character always fits and the offset always moves forward.
+  const wanted = isText ? Math.min(Math.max(length, 8), MAX_CHUNK) : Math.min(length, Math.floor(MAX_CHUNK * 0.75));
   const buffer = Buffer.alloc(Math.max(0, Math.min(wanted, total - offset)));
   const fd = openSync(full, "r");
   try { readSync(fd, buffer, 0, buffer.length, offset); } finally { closeSync(fd); }
-  let content: string;
   let used = buffer.length;
-  if (isText) {
-    content = new StringDecoder("utf8").write(buffer); // holds back a character cut in half
-    used = Buffer.byteLength(content);
-  } else {
-    content = buffer.toString("base64");
-  }
+  if (isText && offset + used < total) used = completeUtf8Prefix(buffer);
+  const page = buffer.subarray(0, used);
   const end = offset + used;
-  return { path: relativeName(full), encoding: isText ? "utf8" : "base64", offset, total_bytes: total, next_offset: end >= total ? null : end, content };
+  return {
+    path: relativeName(full), encoding: isText ? "utf8" : "base64", offset, total_bytes: total,
+    next_offset: end >= total ? null : end, content: isText ? page.toString("utf8") : page.toString("base64"),
+  };
+}
+
+/** How many leading bytes end on a character boundary: drops a UTF-8 sequence cut in half at the end. */
+function completeUtf8Prefix(buffer: Buffer): number {
+  const n = buffer.length;
+  for (let back = 1; back <= 3 && back <= n; back++) {
+    const byte = buffer[n - back];
+    if ((byte & 0xc0) === 0x80) continue;           // continuation byte: keep looking for the lead byte
+    const needed = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return needed > back ? n - back : n;            // lead byte without all its continuation bytes
+  }
+  return n;
 }
 
 // ── signed download links ────────────────────────────────────────────────────
@@ -157,10 +207,23 @@ export function downloadUrl(rel: string): string {
   return `${publicBase()}/dl/${rel.split("/").map(encodeURIComponent).join("/")}?exp=${expires}&sig=${sig}`;
 }
 
+// Written under a temporary name and renamed, so a failed or interrupted run never leaves a broken archive.
 const tarGz = (dir: string, target: string): Promise<void> =>
   new Promise((done, fail) => {
-    execFile("tar", ["-czf", target, "-C", dir, "--exclude", ARCHIVE_NAME, "."], error => (error ? fail(error) : done()));
+    const temp = `${target}.tmp`;
+    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "."], error => {
+      try {
+        if (error) throw error;
+        renameSync(temp, target);
+        done();
+      } catch (failure) {
+        try { unlinkSync(temp); } catch { /* nothing to clean */ }
+        fail(failure);
+      }
+    });
   });
+
+const archiveLimitBytes = (): number => Number(process.env.MCP_ARCHIVE_MAX_MB ?? 100) * 1024 * 1024;
 
 export interface OutputDescription {
   output_dir: string;
@@ -181,7 +244,8 @@ export async function describeOutput(outDir: string, { remote }: { remote: boole
   if (files.length > 200) out.output_files_truncated = true;
   if (!remote) return out;
   const real = files.filter(f => !f.path.endsWith(ARCHIVE_NAME));
-  if (real.length > ARCHIVE_THRESHOLD) {
+  const totalBytes = real.reduce((sum, f) => sum + f.bytes, 0);
+  if (real.length > ARCHIVE_THRESHOLD && totalBytes <= archiveLimitBytes()) {
     try {
       await tarGz(dir, join(dir, ARCHIVE_NAME));
       out.archive = { path: `${out.output_dir}/${ARCHIVE_NAME}`, url: downloadUrl(`${out.output_dir}/${ARCHIVE_NAME}`) };
