@@ -94,6 +94,17 @@
     renderUsers((await api("GET", "/api/users")).users);
   }
 
+  const toLines = text => text.split("\n").map(line => line.trim()).filter(Boolean);
+
+  function renderTools(tools) {
+    $("allow-list").value = tools.allow.join("\n");
+    $("deny-list").value = tools.deny.join("\n");
+    $("tools-source").textContent =
+      tools.source === "saved"
+        ? "Using the lists saved here (they override fly.toml)."
+        : "Using the defaults from fly.toml. Saving creates your own lists.";
+  }
+
   async function refreshLogs() {
     $("logs").textContent = (await api("GET", "/api/logs")).lines.join("\n");
   }
@@ -112,6 +123,20 @@
       await refreshUsers();
     });
   });
+  $("tools-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      renderTools(await api("PUT", "/api/tools", { allow: toLines($("allow-list").value), deny: toLines($("deny-list").value) }));
+      showBanner("Tool lists saved and applied. The app is restarting.", false);
+    });
+  });
+  $("reset-tools").addEventListener("click", () =>
+    guarded(async () => {
+      if (!confirm("Remove your saved lists and go back to the fly.toml defaults? The app restarts.")) return;
+      renderTools(await api("DELETE", "/api/tools"));
+      showBanner("Reset to the fly.toml defaults.", false);
+    }),
+  );
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));
   $("copy-command").addEventListener("click", () => guarded(() => copy($("reveal").dataset.command ?? "", "Command")));
   $("hide-reveal").addEventListener("click", hideReveal);
@@ -122,6 +147,7 @@
     const status = await api("GET", "/api/status");
     $("app-name").textContent = `Fly app: ${status.app}`;
     renderUsers(status.users);
+    renderTools(await api("GET", "/api/tools"));
     await refreshLogs();
   });
 })();
