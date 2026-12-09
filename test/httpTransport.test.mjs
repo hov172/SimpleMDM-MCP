@@ -120,3 +120,62 @@ test("remote callers cannot request show_secrets, and tool calls are logged by t
   }
   assert.ok(logged.some(l => l.includes('tool call: get_device by "alice"')), logged.join("\n"));
 });
+
+async function toolNames(base, token, sessionId) {
+  const res = await rpc(base, token, LIST, sessionId);
+  return res.json.result.tools.map(t => t.name);
+}
+
+test("remote callers are read-only by default: write tools are hidden and refused", async () => {
+  delete process.env.MCP_HTTP_ALLOW_WRITES;
+  await withServer({}, async base => {
+    const a = await rpc(base, ALICE, INIT);
+    const names = await toolNames(base, ALICE, a.sessionId);
+    assert.ok(names.includes("get_fleet_summary"), "read tools stay");
+    for (const write of ["wipe_device", "lock_device", "delete_device", "create_script_job"]) assert.ok(!names.includes(write), `${write} is hidden`);
+    const call = { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "lock_device", arguments: { device_id: "1" } } };
+    const res = await rpc(base, ALICE, call, a.sessionId);
+    assert.equal(res.json.result.isError, true);
+    assert.match(res.json.result.content[0].text, /read-only for remote callers/);
+  });
+});
+
+test("MCP_HTTP_ALLOW_WRITES=true lets remote callers reach the normal write gate", async () => {
+  process.env.MCP_HTTP_ALLOW_WRITES = "true";
+  try {
+    await withServer({}, async base => {
+      const a = await rpc(base, ALICE, INIT);
+      assert.ok((await toolNames(base, ALICE, a.sessionId)).includes("wipe_device"));
+      const call = { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "lock_device", arguments: { device_id: "1" } } };
+      const res = await rpc(base, ALICE, call, a.sessionId);
+      assert.ok(!/read-only for remote callers/.test(res.json.result.content[0].text), "past the remote gate; SIMPLEMDM_ALLOW_WRITES still applies");
+    });
+  } finally { delete process.env.MCP_HTTP_ALLOW_WRITES; }
+});
+
+test("invalid JSON gets 400 and responses carry hardening headers", async () => {
+  await withServer({}, async base => {
+    const res = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${ALICE}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{not json" });
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  });
+});
+
+test("failed bearer attempts are logged (throttled) without the token", async () => {
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => { logged.push(args.join(" ")); };
+  try {
+    await withServer({}, async base => {
+      const wrong = "w".repeat(40);
+      for (let i = 0; i < 3; i++) assert.equal((await rpc(base, wrong, INIT)).status, 401);
+      assert.equal((await rpc(base, undefined, INIT)).status, 401);
+    });
+  } finally { console.error = original; }
+  const lines = logged.filter(l => l.includes("auth failed"));
+  assert.equal(lines.length, 1, `one throttled line, got: ${lines.join(" | ")}`);
+  assert.ok(!logged.join("\n").includes("w".repeat(40)), "the attempted token is never logged");
+});

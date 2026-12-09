@@ -67,3 +67,31 @@ test("filterTools: denylist hides tools and combines with the allowlist", () => 
   assert.ok(both.includes("get_fleet_summary"));
   assert.ok(!both.includes("get_device"));
 });
+
+test("filterTools: pathological wildcard patterns finish quickly (no regex backtracking)", () => {
+  const tools = [{ name: "a".repeat(30) }, { name: "get_device_installed_apps_report" }];
+  const nasty = "a*a*a*a*a*a*a*a*a*a*a*a*b"; // would take many seconds as a backtracking regex
+  const started = Date.now();
+  const r = filterTools(tools, nasty);
+  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  assert.equal(r.tools.length, 0);
+  const many = Array(39).fill("a").join("*") + "*b"; // longest a page-validated 80-char pattern allows
+  const t2 = Date.now();
+  filterTools(tools, many, many);
+  assert.ok(Date.now() - t2 < 500, "deny path is also linear");
+});
+
+test("filterTools: glob semantics are unchanged by the linear matcher", () => {
+  const tools = ["get_device", "get_device_logs", "list_devices", "x_get_device", "get_", "a.b"].map(name => ({ name }));
+  const names = spec => filterTools(tools, spec).tools.map(t => t.name).sort();
+  assert.deepEqual(names("*"), tools.map(t => t.name).sort());
+  assert.deepEqual(names("get_*"), ["get_", "get_device", "get_device_logs"]);
+  assert.deepEqual(names("*_device"), ["get_device", "x_get_device"]);
+  assert.deepEqual(names("get_*_logs"), ["get_device_logs"]);
+  assert.deepEqual(names("*get*"), ["get_", "get_device", "get_device_logs", "x_get_device"]);
+  assert.deepEqual(names("get_device"), ["get_device"]);
+  assert.deepEqual(names("a.b"), ["a.b"], "dot is literal");
+  assert.deepEqual(names("a?b"), [], "? is literal, not a wildcard");
+  assert.deepEqual(names("**"), tools.map(t => t.name).sort(), "repeated stars collapse");
+  assert.deepEqual(names("get_**_logs"), ["get_device_logs"]);
+});

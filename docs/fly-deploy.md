@@ -263,12 +263,15 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 It lists people, creates and revokes tokens, reveals a person's connect details, edits the tool
 allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
-carries a random per-launch key (open that exact URL; the page removes the key from the address
-bar); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
+is a one-time link (it works once and for two minutes; the page swaps its code for a key held only
+in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
-(`ADMIN_UI_IDLE_MINUTES`). Anyone who has the printed URL can manage tokens while it runs, so do
-not share it. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
+(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive). Every action (create, reveal,
+revoke, tool lists, key replacement) is logged to the terminal with a timestamp and never with a
+secret. Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
+people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can
+show a person's token again; only the future server-side admin (hashed tokens) avoids that. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
 checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
 shown, and the page has no way to display the current key.
 
@@ -342,6 +345,7 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `SIMPLEMDM_API_KEY` | secret | Your SimpleMDM key. Use a read-only key. |
 | `MCP_HTTP_TOKEN` | secret | One shared bearer token (min 32 chars); appears in logs as `default`. |
 | `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Manage with `scripts/fly-users.sh` or `.ps1`. |
+| `MCP_HTTP_ALLOW_WRITES` | secret or `fly.toml` | Leave unset. Remote callers are read-only by default: write tools are hidden and refused. Set `true` only if you deliberately want bearer-token holders to reach the write tools (they still need `SIMPLEMDM_ALLOW_WRITES=true` and a write-capable SimpleMDM key). |
 | `MCP_TRANSPORT` | `fly.toml` | Must be `http` for Fly. Already set. |
 | `PORT` | `fly.toml` | Must match `internal_port` (8080). Already set. |
 | `SIMPLEMDM_TOOL_ALLOWLIST` | `fly.toml` or secret | Only expose these tools (names or `*` globs). |

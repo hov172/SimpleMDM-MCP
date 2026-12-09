@@ -624,6 +624,7 @@ Remote callers cannot request device secrets, and tokens are per person and revo
 | `SIMPLEMDM_TOOL_DENYLIST` | No | *(none)* | Comma-separated tool names or `*` globs to hide, applied after `SIMPLEMDM_TOOL_ALLOWLIST`. Used by the Fly.io config to hide report tools whose output files remote clients cannot fetch. |
 | `MCP_TRANSPORT` | No | `stdio` | Set `http` to serve MCP over Streamable HTTP (remote mode) instead of stdio. Requires `MCP_HTTP_TOKEN` and/or `MCP_HTTP_TOKENS`. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
 | `MCP_HTTP_TOKEN` | HTTP mode | — | One shared bearer token (min 32 chars) for `POST /mcp`; appears in logs as `default`. |
+| `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |
 | `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Each person can be revoked separately; logs show the name. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
 | `SIMPLEMDM_FLEET_CONCURRENCY` | No | `8` | Worker count for fleet-iteration analytics tools. Lower (`4`) if you see 429s; raise (`16`) only if your tenant tolerates it. |

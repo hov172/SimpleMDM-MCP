@@ -15,6 +15,11 @@ All notable changes to this project are documented here. Format follows
 - Dockerfile `EXPOSE 8080` and a `HEALTHCHECK` that probes `/healthz` in HTTP mode and passes immediately in the default stdio mode.
 
 ### Security
+- **Security review fixes.** Dependencies updated to clear all production advisories (MCP SDK now `^1.32.2`; `npm audit --omit=dev` is clean) and CI now fails on high-severity production advisories. All workflow actions are pinned to commit SHAs (the example deploy workflow previously used `@master`).
+- **Tool allow/deny patterns are matched with a linear glob matcher instead of a regex**, so a hostile or mistyped pattern can no longer hang server startup; the admin page also caps wildcards per pattern.
+- **Remote (HTTP) callers are read-only by default.** Write tools are hidden and refused unless the operator sets `MCP_HTTP_ALLOW_WRITES=true` (in addition to `SIMPLEMDM_ALLOW_WRITES`). Behaviour change for anyone who had enabled writes over HTTP.
+- Remote endpoint: invalid JSON returns 400 (was 500), responses carry `nosniff`/`no-store`, and failed bearer attempts are logged (throttled, token never logged).
+- Admin page: opens with a one-time link instead of putting the key on the browser command line; validates the users file on read; rejects non-object request bodies and malformed paths with 400; logs every admin action; only authenticated requests keep it alive; adds cross-origin isolation headers.
 - Remote HTTP callers cannot request `show_secrets` (FileVault keys, firmware/recovery-lock passwords, bypass codes, admin passwords); use a local server for that.
 - `.dockerignore` now excludes `reports`, `audit_export`, `audit_log` and logs so local fleet data never enters a remote build context.
 

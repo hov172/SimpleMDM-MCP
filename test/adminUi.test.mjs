@@ -386,3 +386,115 @@ test("key: write-only, and guarded like every other change", async () => {
     assert.deepEqual(stub.hits, []);
   } finally { await admin.close(); stub.close(); }
 });
+
+// ---- security review follow-ups ----
+
+test("tools: patterns with too many wildcards are refused", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: ["a*a*a*a*a*a*a"], deny: [] } })).status, 200, "6 stars is fine");
+    assert.equal((await call("PUT", "/api/tools", { body: { allow: ["a*a*a*a*a*a*a*a"], deny: [] } })).status, 400, "7 stars is refused");
+  } finally { await admin.close(); }
+});
+
+test("bodies that are not JSON objects get 400, and a malformed path gets 400", async () => {
+  const { admin, call } = await start();
+  try {
+    for (const [method, path] of [["POST", "/api/users"], ["PUT", "/api/tools"], ["PUT", "/api/key"]]) {
+      for (const body of [null, [], 5, "text", true]) {
+        assert.equal((await call(method, path, { body })).status, 400, `${method} ${path} with ${JSON.stringify(body)}`);
+      }
+    }
+    assert.equal((await call("GET", "/api/users/%E0%A4%A")).status, 400);
+  } finally { await admin.close(); }
+});
+
+test("registry: invalid lines are refused, not echoed, and never rewritten", async () => {
+  const sb = sandbox();
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(join(sb.dir, "reports"), { recursive: true });
+  const evil = `alice:${"a".repeat(64)}\nbob:abc"\nINJECT="x"\n`;
+  writeFileSync(sb.registry, evil);
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, flyToml: sb.flyToml, key: KEY });
+  const { port } = await admin.listen(0);
+  const call = (method, path, body) => new Promise(r => { const q = request({ host: "127.0.0.1", port, path, method, headers: { host: `127.0.0.1:${port}`, "x-admin-key": KEY, "content-type": "application/json" } }, s => { let t = ""; s.on("data", d => (t += d)); s.on("end", () => r({ status: s.statusCode, text: t })); }); q.end(body ? JSON.stringify(body) : undefined); });
+  try {
+    const list = await call("GET", "/api/users");
+    assert.equal(list.status, 422);
+    assert.match(list.text, /line 2/);
+    assert.ok(!list.text.includes("INJECT") && !list.text.includes('abc"'), "bad content is not echoed");
+    assert.equal((await call("POST", "/api/users", { name: "carol" })).status, 422);
+    assert.equal(readFileSync(sb.registry, "utf8"), evil, "file untouched");
+    assert.ok(!sb.calls().includes("secrets"), "nothing was sent to Fly");
+  } finally { await admin.close(); }
+});
+
+test("exchange: a one-time code is swapped for the key exactly once, then burned", async () => {
+  const code = "c".repeat(48);
+  const { admin, call } = await start({ bootstrapCode: code });
+  try {
+    assert.equal((await call("POST", "/api/exchange", { body: { code: "wrong".repeat(10) }, key: "" })).status, 401);
+    const ok = await call("POST", "/api/exchange", { body: { code }, key: "" });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json().key, KEY);
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "" })).status, 401, "second use fails");
+    assert.equal((await call("GET", "/api/status", { key: ok.json().key })).status, 200, "the exchanged key works");
+  } finally { await admin.close(); }
+});
+
+test("exchange: expires, is guarded, and does not exist without a code", async () => {
+  const code = "d".repeat(48);
+  const { admin, call, port } = await start({ bootstrapCode: code, bootstrapTtlMs: 60 });
+  try {
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "", headers: { origin: "https://evil.example.com" } })).status, 403);
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "", json: false })).status, 415);
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "", host: "evil.example.com" })).status, 403);
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal((await call("POST", "/api/exchange", { body: { code }, key: "" })).status, 401, "expired");
+  } finally { await admin.close(); }
+  const plain = await start();
+  try { assert.equal((await plain.call("POST", "/api/exchange", { body: { code: "x" }, key: "" })).status, 404); } finally { await plain.admin.close(); }
+});
+
+test("audit trail: every admin action is logged without any secret", async () => {
+  const stub = await stubSimpleMdm();
+  const lines = [];
+  const { admin, call } = await start({ apiUrl: stub.url, log: line => lines.push(line) });
+  try {
+    const added = (await call("POST", "/api/users", { body: { name: "alice" } })).json();
+    await call("GET", "/api/users/alice");
+    await call("PUT", "/api/tools", { body: { allow: ["get_*"], deny: ["x_*"] } });
+    await call("DELETE", "/api/tools");
+    await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    await call("DELETE", "/api/users/alice");
+    const text = lines.join("\n");
+    for (const expected of [/created token.*alice/, /revealed token.*alice/, /saved tool lists/, /reset tool lists/, /replaced the SimpleMDM API key/, /revoked token.*alice/]) assert.match(text, expected);
+    assert.ok(!text.includes(added.token), "no token in the log");
+    assert.ok(!text.includes(GOOD_KEY), "no API key in the log");
+    assert.match(lines[0], /^\[admin\] \d{4}-\d\d-\d\dT/, "timestamped");
+  } finally { await admin.close(); stub.close(); }
+});
+
+test("idle timer: unauthenticated or foreign-host requests do not keep it alive", async () => {
+  let idled = false;
+  const { admin, call } = await start({ idleMs: 150, onIdle: () => { idled = true; } });
+  try {
+    const until = Date.now() + 450;
+    while (Date.now() < until && !idled) {
+      await call("GET", "/api/status", { key: "wrong" });
+      await call("GET", "/", { host: "evil.example.com", key: "" });
+      await new Promise(r => setTimeout(r, 30));
+    }
+    assert.ok(idled, "idle callback still fired");
+  } finally { await admin.close(); }
+});
+
+test("page responses carry cross-origin isolation headers", async () => {
+  const { admin, call } = await start();
+  try {
+    const page = await call("GET", "/", { key: "" });
+    assert.equal(page.headers["cross-origin-opener-policy"], "same-origin");
+    assert.equal(page.headers["cross-origin-resource-policy"], "same-origin");
+    assert.match(page.headers["permissions-policy"], /camera=\(\)/);
+  } finally { await admin.close(); }
+});

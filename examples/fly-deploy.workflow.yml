@@ -13,7 +13,8 @@
 #      below to deploy on every push to main instead.)
 #
 # Fly documents this pattern: https://docs.fly.io/launch/continuous-deployment-with-github-actions
-# Pin action versions to commit SHAs if your organization requires it.
+# Actions are pinned to full commit SHAs (the comment names the version). To upgrade, look up the
+# new tag's commit SHA and replace both the SHA and the comment.
 name: Deploy to Fly.io
 
 on:
@@ -29,8 +30,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
       - name: Deploy
         run: flyctl deploy --remote-only -a "$FLY_APP" --ha=false
         env:
