@@ -625,7 +625,7 @@ Remote callers cannot request device secrets, and tokens are per person and revo
 | `MCP_TRANSPORT` | No | `stdio` | Set `http` to serve MCP over Streamable HTTP (remote mode) instead of stdio. Requires `MCP_HTTP_TOKEN` and/or `MCP_HTTP_TOKENS`. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
 | `MCP_HTTP_TOKEN` | HTTP mode | — | One shared bearer token (min 32 chars) for `POST /mcp`; appears in logs as `default`. |
 | `MCP_HTTP_RATE_LIMIT` | No | `120` | Remote (HTTP) requests per minute per token; `0` disables. Over the limit gets `429` + `Retry-After`. |
-| `MCP_HTTP_AUTH_FAIL_LIMIT` | No | `10` | Failed bearer attempts per minute per source address before it is blocked for the rest of the minute; `0` disables. |
+| `MCP_HTTP_AUTH_FAIL_LIMIT` | No | `10` | Wrong bearer attempts per minute per source address before further wrong attempts get `429` (plus a global budget of 10x that); correct tokens are never throttled by failures; `0` disables. |
 | `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |
 | `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Each person can be revoked separately; logs show the name. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |

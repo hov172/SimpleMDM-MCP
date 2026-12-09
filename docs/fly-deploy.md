@@ -346,7 +346,7 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `MCP_HTTP_TOKEN` | secret | One shared bearer token (min 32 chars); appears in logs as `default`. |
 | `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Manage with `scripts/fly-users.sh` or `.ps1`. |
 | `MCP_HTTP_RATE_LIMIT` | secret or `fly.toml` | Requests per minute per token, default 120, `0` = off. Over the limit gets `429` with `Retry-After`. Editable on the admin page. |
-| `MCP_HTTP_AUTH_FAIL_LIMIT` | secret or `fly.toml` | Failed bearer attempts per minute per source address before that address is blocked for the rest of the minute, default 10, `0` = off. The address comes from Fly's `Fly-Client-IP` header. |
+| `MCP_HTTP_AUTH_FAIL_LIMIT` | secret or `fly.toml` | Wrong bearer attempts per minute per source address before more wrong attempts get `429`, default 10, `0` = off. A global budget of 10 times that also applies, because Fly does not document whether a client can forge `Fly-Client-IP`. A correct token is never throttled by failures. |
 | `MCP_HTTP_ALLOW_WRITES` | secret or `fly.toml` | Leave unset. Remote callers are read-only by default: write tools are hidden and refused. Set `true` only if you deliberately want bearer-token holders to reach the write tools (they still need `SIMPLEMDM_ALLOW_WRITES=true` and a write-capable SimpleMDM key). |
 | `MCP_TRANSPORT` | `fly.toml` | Must be `http` for Fly. Already set. |
 | `PORT` | `fly.toml` | Must match `internal_port` (8080). Already set. |
