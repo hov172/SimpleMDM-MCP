@@ -297,8 +297,12 @@
   }
 
   async function copy(text, label) {
-    await navigator.clipboard.writeText(text);
-    toast(`${label} copied.`);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label} copied.`);
+    } catch {
+      toast(`Could not copy the ${label.toLowerCase()} automatically. Select it on the page and copy it by hand.`, true);
+    }
   }
 
   $("add-form").addEventListener("submit", event => {
@@ -354,7 +358,8 @@
   $("allow-list").addEventListener("input", updateCounts);
   $("deny-list").addEventListener("input", updateCounts);
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));
-  $("copy-snippet").addEventListener("click", () => guarded(() => copy($("r-snippet").textContent ?? "", "Setup steps")));
+  $("copy-url").addEventListener("click", () => guarded(() => copy($("reveal").dataset.url ?? "", "URL")));
+  $("copy-snippet").addEventListener("click", () => guarded(() => copy($("r-snippet").textContent ?? "", "All setup steps")));
   $("r-client").addEventListener("change", showSnippet);
   $("hide-reveal").addEventListener("click", hideReveal);
   $("refresh-logs").addEventListener("click", () => guarded(refreshLogs));
