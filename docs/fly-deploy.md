@@ -254,6 +254,23 @@ scripts/fly-users.sh show alice     # reprint alice's URL, token and command
 scripts/fly-users.sh remove alice   # revoke
 ```
 
+**Prefer a browser? `scripts/admin-ui.mjs`.** A small page that runs on your own computer
+(never on Fly) and manages the same registry file, so it and `fly-users.sh` can be mixed freely:
+
+```bash
+FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
+```
+
+It lists people, creates and revokes tokens, reveals a person's connect details, and shows the
+app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
+carries a random per-launch key (open that exact URL; the page removes the key from the address
+bar); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
+outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
+rejects a change, nothing is saved; and it exits after 30 minutes idle
+(`ADMIN_UI_IDLE_MINUTES`). Anyone who has the printed URL can manage tokens while it runs, so do
+not share it. It never reads or changes your SimpleMDM API key. Editing the tool allow and deny
+lists is not in this page yet; change those in `fly.toml` or with `fly secrets`.
+
 Each change restarts the app, which ends live sessions; clients reconnect. You can use `MCP_HTTP_TOKEN` and
 `MCP_HTTP_TOKENS` together; the shared one appears as the name `default`.
 
