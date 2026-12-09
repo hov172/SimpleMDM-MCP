@@ -13,6 +13,8 @@
 | [`apple-schema-helpers.md`](apple-schema-helpers.md) | The 16 Apple device-management schema tools — search/validate/build payloads, plist emission rules, schema-cache sync |
 | [`claude-code-permissions.md`](claude-code-permissions.md) | Copy-paste `settings.json` permission templates for Claude Code (read-only and auto-mode profiles) |
 | [`aggregation-tools-roadmap.md`](aggregation-tools-roadmap.md) | Design notes for the derived fleet-analytics tools: heuristics, caching, rejected ideas |
+| [`fly-deploy.md`](fly-deploy.md) | Step-by-step: deploy the server on Fly.io as a bearer-token-protected remote MCP service |
+| [`fly-connect.md`](fly-connect.md) | Instructions for someone else to connect to a hosted server (Claude Code, Claude Desktop, Inspector) |
 
 The top-level [README](../README.md) covers what the server does, install/quick start,
 client setup, write gating, and the environment-variable reference. Ready-to-use client

@@ -7,3 +7,8 @@ npm-debug.log
 .env.*
 !.env.example
 .claude
+reports
+audit_export
+audit_log
+mcp.log
+test-result.log
