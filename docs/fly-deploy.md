@@ -281,18 +281,19 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 It listens on port 47300 by default (`ADMIN_UI_PORT` overrides; if 47300 is busy and you did not
 set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries it writes under
-`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json` (override paths with
-`FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`, `FLY_LIMITS_FILE`). Run it from the repo root so it
-finds `fly.toml`.
+`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json`, `fly-admin-settings.json`
+(override paths with `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`, `FLY_LIMITS_FILE`,
+`FLY_ADMIN_SETTINGS_FILE`; `FLY_BIN` sets the `fly` program). Run it from the repo root so it
+finds `fly.toml` and the default `reports/` folder.
 
-It lists people (and re-checks the list every 10 seconds while the tab is visible, so people added or removed with `fly-users.sh` appear without reloading), creates and revokes tokens, sets request limits, reveals a person's connect details (with a picker that fills in the setup steps for Claude Code, Claude Desktop, Codex or another client, plus Copy URL, Copy token and Copy all buttons), edits the tool
-allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
+It lists people (and re-checks the list every 10 seconds while the tab is visible, so people added or removed with `fly-users.sh` appear without reloading), creates and revokes tokens, sets request limits, reveals a person's connect details (with a picker that fills in the setup steps for Claude Code, Claude Desktop (custom connector, or the older `mcp-remote` way), Codex or another client, plus Copy URL, Copy token and Copy all buttons), edits the tool
+allow and deny lists, replaces the API key, and shows the app's recent logs. While a change is applied to Fly the status pill shows what is happening, the page dims, and a second submit is ignored until it finishes. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
-(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive). Every action (page opened, wrong PIN, create, reveal,
-revoke, tool lists, limits, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
+(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive, and the 10-second background re-check of the people list does not count, so an open tab does not keep it running). Every action (page opened, wrong PIN, create, reveal,
+revoke, people list file change, tool lists, limits, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
 and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
 people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can
 show a person's token again; only the future server-side admin (hashed tokens) avoids that. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
@@ -301,8 +302,9 @@ shown, and the page has no way to display the current key.
 
 **Choosing where the people list is kept.** By default the list is `reports/fly-users.txt`. Change it
 three ways, strongest first: the `--users-file /full/path.txt` option
-(`node scripts/admin-ui.mjs --users-file /Users/you/private/fly-users.txt`), the `FLY_USERS_FILE`
-variable, or the **People list file** card on the page. The card has a path box, **Choose folder…**
+(`--users-file=/full/path.txt` also works; `node scripts/admin-ui.mjs --users-file /Users/you/private/fly-users.txt`),
+the `FLY_USERS_FILE` variable, or the **People list file** card on the page (the saved choice is
+used when neither of the first two is set; if nothing is saved it is `reports/fly-users.txt`). The card has a path box, **Choose folder…**
 and **Load existing file…** buttons (they open the Mac's own folder and file pickers; other systems
 type the path), and **Use this path**. If a valid list already exists at the path it is used as it is
 and never overwritten (nothing is sent to Fly); otherwise the current list is copied there with
