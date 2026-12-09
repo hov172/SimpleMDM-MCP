@@ -263,6 +263,13 @@
     updateCounts();
   }
 
+  function renderUsersFile(path, canBrowse, canLoad) {
+    $("users-file").textContent = `In use: ${path}`;
+    $("users-file-input").value = path;
+    $("users-file-browse").hidden = !canBrowse;
+    $("users-file-load").hidden = !canLoad;
+  }
+
   function renderLimits(limits) {
     $("limit-rate").value = String(limits.rate);
     $("limit-authfail").value = String(limits.authFail);
@@ -330,6 +337,33 @@
       toast("Reset to the fly.toml defaults.");
     }),
   );
+  $("users-file-browse").addEventListener("click", () =>
+    guarded(async () => {
+      const chosen = await api("POST", "/api/users-file/browse", { mode: "folder" });
+      if (chosen.cancelled) return;
+      $("users-file-input").value = chosen.path;
+      toast("Folder chosen. Check the path, then press Use this path.");
+    }),
+  );
+  $("users-file-load").addEventListener("click", () =>
+    guarded(async () => {
+      const chosen = await api("POST", "/api/users-file/browse", { mode: "file" });
+      if (chosen.cancelled) return;
+      $("users-file-input").value = chosen.path;
+      toast("File chosen. Check the path, then press Use this path.");
+    }),
+  );
+  $("users-file-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      const path = $("users-file-input").value.trim();
+      if (!(await askConfirm("Use this people file?", `${path}\n\nAn existing list there is used as it is. Otherwise the current list is copied there. The old file is not deleted.`, "Use this path"))) return;
+      const result = await api("PUT", "/api/users-file", { path });
+      renderUsersFile(result.usersFile, !$("users-file-browse").hidden, !$("users-file-load").hidden);
+      renderUsers(result.users);
+      toast(result.adopted ? "Using the existing list at that path." : "List copied to the new path and now in use.");
+    });
+  });
   $("limits-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
@@ -372,6 +406,7 @@
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
       renderUsers(status.users);
+      renderUsersFile(status.usersFile, status.canBrowse, status.canLoad);
       if (status.warning) {
         $("banner").textContent = status.warning;
         $("banner").hidden = false;

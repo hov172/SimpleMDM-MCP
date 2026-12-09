@@ -6,7 +6,7 @@ import { createServer as createHttpServer, request } from "node:http";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createAdminServer } from "../scripts/admin-ui.mjs";
+import { createAdminServer, parseArgs, resolveUsersFile, usersFileProblem } from "../scripts/admin-ui.mjs";
 
 const KEY = "k".repeat(48);
 const FAKE_FLY = `#!/usr/bin/env bash
@@ -38,12 +38,12 @@ function sandbox() {
   delete process.env.FAKE_FAIL;
   delete process.env.FAKE_LIST_FAIL;
   delete process.env.FAKE_SECRETS_LIST;
-  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
+  return { dir, fly, registry: join(dir, "reports", "fly-users.txt"), toolLists: join(dir, "reports", "fly-tool-lists.json"), limits: join(dir, "reports", "fly-limits.json"), settings: join(dir, "reports", "fly-admin-settings.json"), flyToml: join(dir, "fly.toml"), calls: () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8") : ""), secrets: () => (existsSync(join(dir, "secrets.in")) ? readFileSync(join(dir, "secrets.in"), "utf8") : "") };
 }
 
 async function start(opts = {}) {
   const sb = sandbox();
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, flyToml: sb.flyToml, key: KEY, ...opts });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, settingsFile: sb.settings, flyToml: sb.flyToml, key: KEY, ...opts });
   const { port } = await admin.listen(0);
   const call = (method, path, { headers = {}, body, key = KEY, host = `127.0.0.1:${port}`, json = true } = {}) =>
     new Promise((res, rej) => {
@@ -656,7 +656,7 @@ test("guard: empty local list while Fly already has people refuses create and re
     process.env.FAKE_SECRETS_LIST = FLY_HAS_TOKENS;
     const created = await call("POST", "/api/users", { body: { name: "carol" } });
     assert.equal(created.status, 409);
-    assert.match(created.json().error, /copy reports\/fly-users\.txt/i);
+    assert.match(created.json().error, /copy the people file/i);
     assert.ok(!existsSync(sb.registry), "no local list was written");
     assert.ok(!sb.calls().includes("secrets import"), "nothing was sent to Fly");
     assert.equal((await call("DELETE", "/api/users/carol")).status, 409, "revoke is refused too, not a misleading 404");
@@ -690,7 +690,7 @@ test("guard: the page is warned at load when this computer's list is out of step
   try {
     assert.equal((await call("GET", "/api/status")).json().warning, undefined);
     process.env.FAKE_SECRETS_LIST = FLY_HAS_TOKENS;
-    assert.match((await call("GET", "/api/status")).json().warning, /copy reports\/fly-users\.txt/i);
+    assert.match((await call("GET", "/api/status")).json().warning, /copy the people file/i);
   } finally { await admin.close(); }
 });
 
@@ -699,5 +699,162 @@ test("guard: the page shows the warning as a banner", async () => {
   try {
     assert.match((await call("GET", "/", { key: "" })).text, /id="banner"[^>]*role="alert"/);
     assert.ok((await call("GET", "/app.js", { key: "" })).text.includes("status.warning"));
+  } finally { await admin.close(); }
+});
+
+test("parseArgs: --users-file takes a path in either form and rejects a missing value", () => {
+  assert.deepEqual(parseArgs(["--no-open"]), { noOpen: true, usersFile: undefined });
+  assert.equal(parseArgs(["--users-file", "/data/people.txt"]).usersFile, "/data/people.txt");
+  assert.equal(parseArgs(["--users-file=/data/people.txt"]).usersFile, "/data/people.txt");
+  assert.throws(() => parseArgs(["--users-file"]), /needs a path/i);
+  assert.throws(() => parseArgs(["--users-file", "--no-open"]), /needs a path/i);
+});
+
+test("usersFileProblem: refuses a path git would track, allows ignored or non-repo paths", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const repo = mkdtempSync(join(tmpdir(), "usersfile-repo-"));
+  execFileSync("git", ["init", "-q", repo]);
+  assert.match(usersFileProblem(join(repo, "people.txt")) ?? "", /not ignored by git/i, "inside a repo and not ignored");
+  assert.match(usersFileProblem(join(repo, "sub", "deeper", "people.txt")) ?? "", /not ignored by git/i, "parent folders may not exist yet");
+  writeFileSync(join(repo, ".gitignore"), "people.txt\nsecret/\n");
+  assert.equal(usersFileProblem(join(repo, "people.txt")), undefined, "ignored file is fine");
+  assert.equal(usersFileProblem(join(repo, "secret", "x", "people.txt")), undefined, "ignored folder is fine");
+  assert.equal(usersFileProblem(join(mkdtempSync(join(tmpdir(), "usersfile-plain-")), "people.txt")), undefined, "outside any repo is fine");
+});
+
+test("status reports the people file path and the page has a place to show it", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    assert.equal((await call("GET", "/api/status")).json().usersFile, sb.registry);
+    assert.match((await call("GET", "/", { key: "" })).text, /id="users-file"/);
+    assert.ok((await call("GET", "/app.js", { key: "" })).text.includes("users-file"));
+  } finally { await admin.close(); }
+});
+
+const outsideDir = () => mkdtempSync(join(tmpdir(), "usersfile-out-"));
+
+test("users file: validation refuses unsafe or unusable paths and changes nothing", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    await call("POST", "/api/users", { body: { name: "alice" } });
+    const dir = outsideDir();
+    for (const bad of ["relative/people.txt", join(dir, "people.json"), join(dir, "bad\0name.txt"), "", 5, null, join(dir, "x".repeat(600), "people.txt")]) {
+      assert.equal((await call("PUT", "/api/users-file", { body: { path: bad } })).status, 400, JSON.stringify(bad)?.slice(0, 40));
+    }
+    writeFileSync(join(dir, "garbage.txt"), "this is not a people list\n");
+    const garbage = await call("PUT", "/api/users-file", { body: { path: join(dir, "garbage.txt") } });
+    assert.ok([400, 422].includes(garbage.status), "an existing file that is not a people list is refused");
+    assert.equal(readFileSync(join(dir, "garbage.txt"), "utf8"), "this is not a people list\n", "never overwritten");
+    assert.equal((await call("GET", "/api/status")).json().usersFile, sb.registry, "still using the old path");
+    assert.ok(!existsSync(sb.settings), "nothing was saved");
+  } finally { await admin.close(); }
+});
+
+test("users file: a path git would track is refused", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const repo = mkdtempSync(join(tmpdir(), "usersfile-repo2-"));
+  execFileSync("git", ["init", "-q", repo]);
+  const { admin, call } = await start();
+  try {
+    const res = await call("PUT", "/api/users-file", { body: { path: join(repo, "people.txt") } });
+    assert.equal(res.status, 400);
+    assert.match(res.json().error, /not ignored by git/i);
+  } finally { await admin.close(); }
+});
+
+test("users file: a new path gets a copy of the list, becomes the live file, and the old file is left alone", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    await call("POST", "/api/users", { body: { name: "alice" } });
+    const oldContent = readFileSync(sb.registry, "utf8");
+    const target = join(outsideDir(), "nested", "people.txt");
+    const res = await call("PUT", "/api/users-file", { body: { path: target } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json().usersFile, target);
+    assert.equal(readFileSync(target, "utf8"), oldContent, "list copied");
+    assert.equal(statSync(target).mode & 0o777, 0o600, "owner-only");
+    assert.equal(readFileSync(sb.registry, "utf8"), oldContent, "old file untouched");
+    await call("POST", "/api/users", { body: { name: "bob" } });
+    assert.match(readFileSync(target, "utf8"), /^bob:/m, "new people go to the new file");
+    assert.ok(!/^bob:/m.test(readFileSync(sb.registry, "utf8")), "and not the old one");
+    assert.equal(JSON.parse(readFileSync(sb.settings, "utf8")).usersFile, target, "choice is remembered");
+  } finally { await admin.close(); }
+});
+
+test("users file: an existing valid list is adopted, never overwritten", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    await call("POST", "/api/users", { body: { name: "alice" } });
+    const target = join(outsideDir(), "shared.txt");
+    const shared = `carol:${"c".repeat(64)}\n`;
+    writeFileSync(target, shared);
+    const res = await call("PUT", "/api/users-file", { body: { path: target } });
+    assert.equal(res.status, 200);
+    assert.equal(readFileSync(target, "utf8"), shared, "contents unchanged");
+    assert.deepEqual((await call("GET", "/api/users")).json().users, ["carol"]);
+  } finally { await admin.close(); }
+});
+
+test("users file: resolveUsersFile precedence is flag, then env, then saved choice, then default", async () => {
+  const dir = outsideDir();
+  const settings = join(dir, "settings.json");
+  writeFileSync(settings, JSON.stringify({ usersFile: join(dir, "saved.txt") }));
+  assert.equal(resolveUsersFile({ flag: join(dir, "flag.txt"), env: join(dir, "env.txt"), settingsFile: settings }), join(dir, "flag.txt"));
+  assert.equal(resolveUsersFile({ env: join(dir, "env.txt"), settingsFile: settings }), join(dir, "env.txt"));
+  assert.equal(resolveUsersFile({ settingsFile: settings }), join(dir, "saved.txt"));
+  assert.equal(resolveUsersFile({ settingsFile: join(dir, "missing.json") }), resolve("reports", "fly-users.txt"));
+  writeFileSync(settings, "{not json");
+  assert.equal(resolveUsersFile({ settingsFile: settings }), resolve("reports", "fly-users.txt"), "a broken settings file falls back to the default");
+});
+
+test("users file: the folder picker returns a path, reports cancel, and is absent when unsupported", async () => {
+  const dir = outsideDir();
+  const picked = await start({ pickFolder: async () => dir });
+  try {
+    assert.equal((await picked.call("GET", "/api/status")).json().canBrowse, true);
+    assert.equal((await picked.call("POST", "/api/users-file/browse", { body: {} })).json().path, join(dir, "fly-users.txt"));
+  } finally { await picked.admin.close(); }
+  const cancelled = await start({ pickFolder: async () => undefined });
+  try { assert.equal((await cancelled.call("POST", "/api/users-file/browse", { body: {} })).json().cancelled, true); } finally { await cancelled.admin.close(); }
+  const none = await start({ pickFolder: null });
+  try {
+    assert.equal((await none.call("GET", "/api/status")).json().canBrowse, false);
+    assert.equal((await none.call("POST", "/api/users-file/browse", { body: {} })).status, 404);
+  } finally { await none.admin.close(); }
+});
+
+test("page has the path chooser controls", async () => {
+  const { admin, call } = await start();
+  try {
+    const html = (await call("GET", "/", { key: "" })).text;
+    for (const id of ["users-file-input", "users-file-use", "users-file-browse"]) assert.match(html, new RegExp(`id="${id}"`));
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    assert.ok(js.includes("/api/users-file/browse") && js.includes("/api/users-file"));
+  } finally { await admin.close(); }
+});
+
+test("users file: Load existing file opens a file picker, reports cancel, and needs a picker", async () => {
+  const dir = outsideDir();
+  const existing = join(dir, "backup.txt");
+  const loaded = await start({ pickFolder: async () => dir, pickFile: async () => existing });
+  try {
+    assert.equal((await loaded.call("POST", "/api/users-file/browse", { body: { mode: "file" } })).json().path, existing, "file mode returns the picked file itself");
+    assert.equal((await loaded.call("POST", "/api/users-file/browse", { body: { mode: "folder" } })).json().path, join(dir, "fly-users.txt"), "folder mode is unchanged");
+    assert.equal((await loaded.call("GET", "/api/status")).json().canLoad, true);
+  } finally { await loaded.admin.close(); }
+  const cancelled = await start({ pickFolder: async () => dir, pickFile: async () => undefined });
+  try { assert.equal((await cancelled.call("POST", "/api/users-file/browse", { body: { mode: "file" } })).json().cancelled, true); } finally { await cancelled.admin.close(); }
+  const folderOnly = await start({ pickFolder: async () => dir, pickFile: null });
+  try {
+    assert.equal((await folderOnly.call("GET", "/api/status")).json().canLoad, false);
+    assert.equal((await folderOnly.call("POST", "/api/users-file/browse", { body: { mode: "file" } })).status, 404);
+  } finally { await folderOnly.admin.close(); }
+});
+
+test("page has a Load existing file button", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.match((await call("GET", "/", { key: "" })).text, /id="users-file-load"/);
+    assert.ok((await call("GET", "/app.js", { key: "" })).text.includes('mode: "file"'));
   } finally { await admin.close(); }
 });

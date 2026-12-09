@@ -299,6 +299,19 @@ show a person's token again; only the future server-side admin (hashed tokens) a
 checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
 shown, and the page has no way to display the current key.
 
+**Choosing where the people list is kept.** By default the list is `reports/fly-users.txt`. Change it
+three ways, strongest first: the `--users-file /full/path.txt` option
+(`node scripts/admin-ui.mjs --users-file /Users/you/private/fly-users.txt`), the `FLY_USERS_FILE`
+variable, or the **People list file** card on the page. The card has a path box, **Choose folder…**
+and **Load existing file…** buttons (they open the Mac's own folder and file pickers; other systems
+type the path), and **Use this path**. If a valid list already exists at the path it is used as it is
+and never overwritten (nothing is sent to Fly); otherwise the current list is copied there with
+owner-only permissions. The old file is left in place, and the choice is remembered in
+`reports/fly-admin-settings.json`. The path must be a full path ending in `.txt`, and the page
+refuses a location inside a git repository that git would track, so tokens cannot be committed by
+accident. `scripts/fly-users.sh` and `.ps1` do not read the saved choice, so set `FLY_USERS_FILE` for
+them if you use both.
+
 **Running the page from a second computer.** The people list (`reports/fly-users.txt`) exists only on
 the computer that manages it and is never committed. To use a second computer:
 
