@@ -296,7 +296,7 @@ in the page's memory, so the key never appears on a command line or in the termi
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
 (`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive, and the 10-second background re-check of the people list does not count, so an open tab does not keep it running). Every action (page opened, wrong PIN, create, reveal,
-revoke, people list file change, tool lists, limits, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
+revoke, people list file change, tool lists, limits, automatic deletion, folder delete, file download, volume grow, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
 and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
 people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can
 show a person's token again; only the future server-side admin (hashed tokens) avoids that. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is

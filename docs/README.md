@@ -2,7 +2,7 @@
 
 | Doc | What it covers |
 |-----|----------------|
-| [`tools.md`](tools.md) | All 203 tools in per-domain tables, read/write/destructive markers, annotations, the write-safety gate, MCP resources, and prompts |
+| [`tools.md`](tools.md) | All 205 tools in per-domain tables, read/write/destructive markers, annotations, the write-safety gate, MCP resources, and prompts |
 | [`write-safety.md`](write-safety.md) | Write-safety deep dive — risk tiers, `dry_run`, single-use confirm tokens, the JSONL audit log, env vars, Docker persistence |
 | [`workflow-prompts.md`](workflow-prompts.md) | The 14 MCP prompts — the gated 7-step write protocol and all nine playbooks (offboarding, lost device, emergency patching, semester refresh, …) |
 | [`recommendations.md`](recommendations.md) | `recommend_fixes` prioritized action list, the fleet-risk/audit/recommendations resources, and the `executive-summary` report |
