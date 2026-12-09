@@ -17,7 +17,7 @@
 // Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -126,13 +126,23 @@ export function resolveUsersFile({ flag, env, settingsFile } = {}) {
 export function usersFileProblem(path) {
   let dir = dirname(path);
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
-  try {
-    execFileSync("git", ["-C", dir, "check-ignore", "-q", "--", path], { stdio: "ignore" });
-    return undefined; // ignored by git
-  } catch (error) {
-    if (error.status === 1) return "That location is inside a git repository and is not ignored by git, so the tokens could be committed. Choose a folder outside the repository, or add the file to .gitignore first.";
-    return undefined; // not a repository, or git is not installed
+  const git = args => {
+    try {
+      return { status: 0, out: execFileSync("git", ["-C", dir, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString() };
+    } catch (error) {
+      return { status: error.code === "ENOENT" ? "missing" : error.status, err: String(error.stderr ?? "") };
+    }
+  };
+  const inside = git(["rev-parse", "--is-inside-work-tree"]);
+  if (inside.status === "missing") return undefined; // git is not installed, so there is nothing to track the file
+  if (inside.status !== 0) {
+    if (/not a git repository/i.test(inside.err)) return undefined; // an ordinary folder
+    return "Git could not be asked whether this location is inside a repository, so it could not be checked. Fix the repository or choose another folder.";
   }
+  const ignored = git(["check-ignore", "-q", "--", path]);
+  if (ignored.status === 0) return undefined;
+  if (ignored.status === 1) return "That location is inside a git repository and is not ignored by git, so the tokens could be committed. Choose a folder outside the repository, or add the file to .gitignore first.";
+  return "Git could not be asked whether this file is ignored, so it could not be checked. Choose another folder.";
 }
 
 function validateUsersPath(value) {
@@ -170,7 +180,7 @@ function readRegistry(path) {
 }
 
 function writeRegistry(path, entries) {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, entries.map(e => `${e.name}:${e.token}\n`).join(""), { mode: 0o600 });
   chmodSync(path, 0o600);
 }
@@ -275,6 +285,13 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       const problem = validateUsersPath(body.path);
       if (problem) return { status: 400, body: { error: problem } };
       const target = resolve(body.path);
+      let isLink = false;
+      try {
+        isLink = lstatSync(target).isSymbolicLink();
+      } catch {
+        // nothing there yet
+      }
+      if (isLink) return { status: 400, body: { error: "That path is a symbolic link. Choose the real file path instead." } };
       const existed = existsSync(target);
       if (existed) {
         if (!statSync(target).isFile()) return { status: 400, body: { error: "That path is a folder, not a file." } };

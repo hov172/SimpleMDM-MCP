@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAdminServer, parseArgs, resolveUsersFile, usersFileProblem } from "../scripts/admin-ui.mjs";
@@ -856,5 +856,50 @@ test("page has a Load existing file button", async () => {
   try {
     assert.match((await call("GET", "/", { key: "" })).text, /id="users-file-load"/);
     assert.ok((await call("GET", "/app.js", { key: "" })).text.includes('mode: "file"'));
+  } finally { await admin.close(); }
+});
+
+test("users file: a symlink is refused, even a dangling one, and nothing is written through it", async () => {
+  const { admin, call } = await start();
+  try {
+    await call("POST", "/api/users", { body: { name: "alice" } });
+    const dir = outsideDir();
+    const link = join(dir, "link.txt");
+    const elsewhere = join(dir, "elsewhere.dat");
+    symlinkSync(elsewhere, link);
+    const res = await call("PUT", "/api/users-file", { body: { path: link } });
+    assert.equal(res.status, 400);
+    assert.match(res.json().error, /symbolic link|symlink/i);
+    assert.ok(!existsSync(elsewhere), "nothing created at the link target");
+  } finally { await admin.close(); }
+});
+
+test("usersFileProblem: refuses when git fails for another reason, allows when git is missing or says not a repository", () => {
+  const bin = mkdtempSync(join(tmpdir(), "fakegit-"));
+  const fake = (body) => writeFileSync(join(bin, "git"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  const target = join(outsideDir(), "people.txt");
+  try {
+    process.env.PATH = bin;
+    fake('echo "fatal: detected dubious ownership in repository" >&2; exit 128');
+    assert.match(usersFileProblem(target) ?? "", /could not be checked/i, "unknown git failure is refused");
+    fake('echo "fatal: not a git repository (or any of the parent directories): .git" >&2; exit 128');
+    assert.equal(usersFileProblem(target), undefined, "not a repository is fine");
+    fake('if [ "$3" = "rev-parse" ]; then echo true; exit 0; fi; echo "fatal: oops" >&2; exit 128');
+    assert.match(usersFileProblem(target) ?? "", /could not be checked/i, "check-ignore failing is refused");
+    process.env.PATH = join(bin, "nothing-here");
+    assert.equal(usersFileProblem(target), undefined, "git not installed: nothing can track the file");
+  } finally { process.env.PATH = savedPath; }
+});
+
+test("users file: new parent folders are owner-only", async () => {
+  const { admin, call } = await start();
+  try {
+    await call("POST", "/api/users", { body: { name: "alice" } });
+    const base = outsideDir();
+    const target = join(base, "a", "b", "people.txt");
+    assert.equal((await call("PUT", "/api/users-file", { body: { path: target } })).status, 200);
+    assert.equal(statSync(join(base, "a")).mode & 0o777, 0o700);
+    assert.equal(statSync(join(base, "a", "b")).mode & 0o777, 0o700);
   } finally { await admin.close(); }
 });

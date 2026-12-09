@@ -311,7 +311,9 @@ and never overwritten (nothing is sent to Fly); otherwise the current list is co
 owner-only permissions. The old file is left in place, and the choice is remembered in
 `reports/fly-admin-settings.json`. The path must be a full path ending in `.txt`, and the page
 refuses a location inside a git repository that git would track, so tokens cannot be committed by
-accident. `scripts/fly-users.sh` and `.ps1` do not read the saved choice, so set `FLY_USERS_FILE` for
+accident. It also refuses symbolic links and any location git cannot be asked about, and creates new
+folders owner-only. Do not put the file in a folder that syncs to the cloud (iCloud Drive, Dropbox,
+OneDrive and similar): it holds live tokens in plain text, and the page cannot detect synced folders. `scripts/fly-users.sh` and `.ps1` do not read the saved choice, so set `FLY_USERS_FILE` for
 them if you use both.
 
 **Running the page from a second computer.** The people list (`reports/fly-users.txt`) exists only on
