@@ -62,11 +62,21 @@
           <dl class="kv">
             <dt>Server URL</dt><dd id="r-url" class="mono"></dd>
             <dt>Bearer token</dt><dd id="r-token" class="mono secret"></dd>
-            <dt>Claude Code command</dt><dd id="r-command" class="mono"></dd>
           </dl>
+          <div class="field">
+            <label for="r-client">Set up in</label>
+            <select id="r-client">
+              <option value="claude-code">Claude Code (terminal)</option>
+              <option value="claude-desktop">Claude Desktop (custom connector)</option>
+              <option value="claude-desktop-bridge">Claude Desktop (older versions, mcp-remote)</option>
+              <option value="codex">Codex (CLI, IDE, desktop app)</option>
+              <option value="other">Other client</option>
+            </select>
+          </div>
+          <pre id="r-snippet" class="mono snippet" tabindex="0"></pre>
           <div class="actions">
             <button id="copy-token" type="button" class="btn">Copy token</button>
-            <button id="copy-command" type="button" class="btn">Copy command</button>
+            <button id="copy-snippet" type="button" class="btn">Copy these steps</button>
             <button id="hide-reveal" type="button" class="btn btn-ghost">Hide</button>
           </div>
         </div>
