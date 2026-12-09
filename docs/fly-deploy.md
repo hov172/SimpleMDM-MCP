@@ -146,7 +146,21 @@ fly secrets set -a <your-app> \
 
 That value is hidden by Fly, so generate and record each token yourself first (for
 example `openssl rand -hex 32` once per person, kept in a password manager). To revoke
-one person, set the secret again without their entry. You can use `MCP_HTTP_TOKEN` and
+one person, set the secret again without their entry.
+
+**Easier: `scripts/fly-users.sh`.** It keeps the name/token list in a local, gitignored
+file (`reports/fly-users.txt`) and pushes it to Fly for you (bash; on Windows use WSL or
+Git Bash):
+
+```bash
+export FLY_APP=<your-app>
+scripts/fly-users.sh add alice      # creates the token, applies it, prints their connect command
+scripts/fly-users.sh list           # names only
+scripts/fly-users.sh show alice     # reprint alice's URL, token and command
+scripts/fly-users.sh remove alice   # revoke
+```
+
+Each change restarts the app, which ends live sessions; clients reconnect. You can use `MCP_HTTP_TOKEN` and
 `MCP_HTTP_TOKENS` together; the shared one appears as the name `default`.
 
 Optional hardening env vars (set the same way): `SIMPLEMDM_TOOL_ALLOWLIST` to expose
@@ -219,7 +233,7 @@ Then connect a real client and ask a question that calls SimpleMDM (see
 - **401 on `/mcp`:** wrong or stale token, or the header isn't `Authorization: Bearer <token>`.
 - **400 "no active session":** the client sent a request before `initialize`. Reconnect.
 - **503 "too many active sessions":** the 25-session cap is full. Idle sessions expire after 30
-  minutes, or restart the app (`fly machine restart -a <your-app>`).
+  minutes, or restart the app (`fly apps restart <your-app>`).
 - **404 "unknown or expired session":** the session timed out or the server restarted. The
   client should reconnect (start a new session).
 - **SimpleMDM 401/403 in tool results:** the API key secret is wrong or lacks scope.
