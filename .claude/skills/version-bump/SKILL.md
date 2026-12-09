@@ -49,10 +49,13 @@ build-arg, so the running server and image label stay in sync automatically.
    - Use today's real date. Categories: Added / Changed / Deprecated / Removed
      / Fixed / Security. For a maintenance release with no tool-behavior
      change, say so in a one-line note under the heading.
+   - **README.md "What's new"** — refresh the 4-5 bullets near the top so they
+     match this release (drop what is no longer new, add the headline changes).
+     Keep it to one line per bullet, linking to the section it describes.
 3. **Verify the build** — `npm run test`. This runs `tsc` then the
    `node --test` suite; it must exit 0 with all tests passing. `dist/` is
    gitignored — never stage build artifacts.
-4. **Commit** — `git add package.json package-lock.json CHANGELOG.md` then
+4. **Commit** — `git add package.json package-lock.json CHANGELOG.md README.md` then
    `git commit -m "chore: release X.Y.Z"`.
 5. **Tag** — annotated: `git tag -a vX.Y.Z -m "Version X.Y.Z"`.
 6. **Push** — `git push origin main && git push origin vX.Y.Z`.
@@ -99,6 +102,7 @@ release and confirm with the user first.
 
 - [ ] `package.json` version bumped **and** `package-lock.json` synced (`npm install --package-lock-only`); `git grep` for old version is empty
 - [ ] `CHANGELOG.md` has the new dated section
+- [ ] README "What's new" bullets refreshed for this release
 - [ ] `npm run test` passes (build + tests)
 - [ ] `chore: release X.Y.Z` committed
 - [ ] Annotated tag `vX.Y.Z` created and pushed
