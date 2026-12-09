@@ -84,6 +84,25 @@
       </section>
     </div>
 
+    <section class="card" aria-labelledby="file-h">
+      <div class="card-head">
+        <h3 id="file-h">People list file</h3>
+      </div>
+      <p class="hint">Where this computer keeps the list of people and their tokens. Pick a private folder, not one inside a git repository. If a list already exists at the path it is used as it is; otherwise the current list is copied there. The old file is left in place.</p>
+      <form id="users-file-form" autocomplete="off">
+        <div class="field">
+          <label for="users-file-input">Full path</label>
+          <input id="users-file-input" type="text" spellcheck="false" placeholder="/Users/you/private/fly-users.txt" />
+        </div>
+        <div class="actions">
+          <button id="users-file-load" type="button" class="btn" hidden>Load existing file…</button>
+          <button id="users-file-browse" type="button" class="btn" hidden>Choose folder…</button>
+          <button id="users-file-use" type="submit" class="btn btn-primary">Use this path</button>
+        </div>
+      </form>
+      <p id="users-file" class="hint mono"></p>
+    </section>
+
     <section class="card" aria-labelledby="tools-h">
       <div class="card-head">
         <h3 id="tools-h">Tool access</h3>

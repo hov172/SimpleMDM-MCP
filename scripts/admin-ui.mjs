@@ -12,12 +12,13 @@
 // write-only: validated against SimpleMDM, sent to Fly over stdin, never stored or readable.
 // Exits after 30 minutes idle.
 //
+// Options: --users-file PATH (where the people list is kept), --no-open.
 // Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
@@ -25,6 +26,8 @@ const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
 const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
 const MAX_TOOL_PATTERNS = 300;
 const MAX_STARS = 6;
+const MAX_PATH_LENGTH = 500;
+const PICKER_TIMEOUT_MS = 5 * 60 * 1000;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
@@ -81,6 +84,74 @@ function runFly(flyBin, args, input) {
       done({ ok: !error, out: String(stdout), err: String(stderr) }),
     );
     if (input !== undefined) child.stdin.end(input);
+  });
+}
+
+/** Command-line options. Throws a readable error for a bad value. */
+export function parseArgs(argv) {
+  const result = { noOpen: false, usersFile: undefined };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--no-open") result.noOpen = true;
+    else if (arg.startsWith("--users-file=")) result.usersFile = arg.slice("--users-file=".length);
+    else if (arg === "--users-file") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) throw new Error("--users-file needs a path, for example --users-file /Users/you/private/fly-users.txt");
+      result.usersFile = value;
+      i++;
+    }
+  }
+  if (result.usersFile === "") throw new Error("--users-file needs a path.");
+  return result;
+}
+
+/** Which people file to use: the flag, then FLY_USERS_FILE, then the choice saved from the page, then the default. */
+export function resolveUsersFile({ flag, env, settingsFile } = {}) {
+  if (flag) return resolve(flag);
+  if (env) return resolve(env);
+  try {
+    const saved = JSON.parse(readFileSync(settingsFile, "utf8")).usersFile;
+    if (typeof saved === "string" && isAbsolute(saved)) return saved;
+  } catch {
+    // no saved choice, or an unreadable settings file: fall through to the default
+  }
+  return resolve("reports", "fly-users.txt");
+}
+
+/**
+ * The people file holds live tokens. Refuse a location git would track (inside a repository and not
+ * ignored), so tokens cannot be committed by accident. Returns a message, or undefined when fine.
+ */
+export function usersFileProblem(path) {
+  let dir = dirname(path);
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  try {
+    execFileSync("git", ["-C", dir, "check-ignore", "-q", "--", path], { stdio: "ignore" });
+    return undefined; // ignored by git
+  } catch (error) {
+    if (error.status === 1) return "That location is inside a git repository and is not ignored by git, so the tokens could be committed. Choose a folder outside the repository, or add the file to .gitignore first.";
+    return undefined; // not a repository, or git is not installed
+  }
+}
+
+function validateUsersPath(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH_LENGTH || value.includes("\0")) return "Enter a full path to a .txt file.";
+  if (!isAbsolute(value)) return "Use a full path that starts with /.";
+  if (!value.toLowerCase().endsWith(".txt")) return "The file name must end in .txt.";
+  return usersFileProblem(resolve(value));
+}
+
+function pickFolderOnMac() {
+  const script = ['tell me to activate', 'POSIX path of (choose folder with prompt "Choose where to keep the people list (not inside a git repository)")'];
+  return new Promise(done => {
+    execFile("osascript", script.flatMap(line => ["-e", line]), { timeout: PICKER_TIMEOUT_MS }, (error, out) => done(error ? undefined : out.trim().replace(/\/$/, "") || undefined));
+  });
+}
+
+function pickFileOnMac() {
+  const script = ['tell me to activate', 'POSIX path of (choose file with prompt "Choose an existing people list (.txt)" of type {"public.plain-text"})'];
+  return new Promise(done => {
+    execFile("osascript", script.flatMap(line => ["-e", line]), { timeout: PICKER_TIMEOUT_MS }, (error, out) => done(error ? undefined : out.trim() || undefined));
   });
 }
 
@@ -164,9 +235,10 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
   let codeDeadline = Infinity;
+  let registryPath = registry; // can be changed from the page
   let codeUsed = false;
   let pinTries = 0;
   let queue = Promise.resolve();
@@ -194,11 +266,37 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     return result.ok;
   };
 
+  // Move to a different people file. An existing valid file is adopted as is (never overwritten, so
+  // two computers can point at one shared file); a new path gets a copy of the current list. The old
+  // file is left in place. The choice is remembered for the next launch.
+  const switchUsersFile = body =>
+    serialized(async () => {
+      const problem = validateUsersPath(body.path);
+      if (problem) return { status: 400, body: { error: problem } };
+      const target = resolve(body.path);
+      const existed = existsSync(target);
+      if (existed) {
+        if (!statSync(target).isFile()) return { status: 400, body: { error: "That path is a folder, not a file." } };
+        try {
+          readRegistry(target);
+        } catch (error) {
+          return { status: 422, body: { error: `${error.message} The file was not changed.` } };
+        }
+      } else if (target !== registryPath) {
+        writeRegistry(target, readRegistry(registryPath));
+      }
+      mkdirSync(dirname(settingsFile), { recursive: true });
+      writeFileSync(settingsFile, JSON.stringify({ usersFile: target }, null, 2) + "\n", { mode: 0o600 });
+      registryPath = target;
+      audit(`people list file changed to ${target} (${existed ? "existing file used" : "list copied"})`);
+      return { status: 200, body: { usersFile: target, adopted: existed, users: readRegistry(target).map(e => e.name) } };
+    });
+
   // The people list lives only on the computer that manages it. If this computer's list is empty but
   // Fly already has people, saving would replace Fly's whole token set with just the new person and
   // cut everyone else off. Refuse instead. Only checked when the local list is empty, so normal use
   // makes no extra Fly call. Returns an error result, or undefined when it is safe to continue.
-  const OUT_OF_STEP = "Fly already has people, but this computer's list is empty. Copy reports/fly-users.txt from the computer that manages them into this folder, then restart the admin UI. Nothing was changed.";
+  const OUT_OF_STEP = "Fly already has people, but this computer's list is empty. Copy the people file (reports/fly-users.txt by default) from the computer that manages them, or choose its path in the People list file card. Nothing was changed.";
   const checkListMatchesFly = async current => {
     if (current.length > 0) return undefined;
     const listed = await runFly(flyBin, ["secrets", "list", "-a", app]);
@@ -210,15 +308,15 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   const addUser = name =>
     serialized(async () => {
       if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
-      const before = readRegistry(registry);
+      const before = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(before);
       if (unsafe) return unsafe;
       if (before.some(e => e.name === name)) return { status: 409, body: { error: `"${name}" already exists.` } };
       const entry = { name, token: randomBytes(32).toString("hex") };
       const after = [...before, entry];
-      writeRegistry(registry, after);
+      writeRegistry(registryPath, after);
       if (!(await apply(after))) {
-        writeRegistry(registry, before);
+        writeRegistry(registryPath, before);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
       audit(`created token for "${name}"`);
@@ -228,14 +326,14 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   const removeUser = name =>
     serialized(async () => {
       if (!NAME_PATTERN.test(name)) return { status: 400, body: { error: "Invalid name." } };
-      const before = readRegistry(registry);
+      const before = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(before);
       if (unsafe) return unsafe;
       if (!before.some(e => e.name === name)) return { status: 404, body: { error: `No such user "${name}".` } };
       const after = before.filter(e => e.name !== name);
-      writeRegistry(registry, after);
+      writeRegistry(registryPath, after);
       if (!(await apply(after))) {
-        writeRegistry(registry, before);
+        writeRegistry(registryPath, before);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
       audit(`revoked token for "${name}"`);
@@ -362,18 +460,30 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   async function api(req, url) {
     const path = url.pathname;
     if (req.method === "GET" && path === "/api/status") {
-      const entries = readRegistry(registry);
+      const entries = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(entries);
       const warning = unsafe?.status === 409 ? OUT_OF_STEP : undefined;
-      return { status: 200, body: { app, users: entries.map(e => e.name), ...(warning ? { warning } : {}) } };
+      return { status: 200, body: { app, users: entries.map(e => e.name), usersFile: registryPath, canBrowse: Boolean(pickFolder), canLoad: Boolean(pickFile), ...(warning ? { warning } : {}) } };
     }
-    if (req.method === "GET" && path === "/api/users") return { status: 200, body: { users: readRegistry(registry).map(e => e.name) } };
+    if (req.method === "GET" && path === "/api/users") return { status: 200, body: { users: readRegistry(registryPath).map(e => e.name) } };
     if (req.method === "GET" && path === "/api/logs") {
       const result = await runFly(flyBin, ["logs", "-a", app, "--no-tail"]);
       if (!result.ok) return { status: 502, body: { error: "Could not read logs from Fly." } };
       return { status: 200, body: { lines: result.out.replace(ANSI_CODES, "").split("\n").filter(Boolean).slice(-LOG_LINES) } };
     }
     if (path === "/api/key" && req.method === "PUT") return replaceKey((await readBody(req)).key);
+    if (path === "/api/users-file" && req.method === "PUT") return switchUsersFile(await readBody(req));
+    if (path === "/api/users-file/browse" && req.method === "POST") {
+      const { mode } = await readBody(req);
+      if (mode === "file") {
+        if (!pickFile) return { status: 404, body: { error: "Not found." } };
+        const file = await pickFile();
+        return { status: 200, body: file ? { path: file } : { cancelled: true } };
+      }
+      if (!pickFolder) return { status: 404, body: { error: "Not found." } };
+      const folder = await pickFolder();
+      return { status: 200, body: folder ? { path: join(folder, "fly-users.txt") } : { cancelled: true } };
+    }
     if (path === "/api/limits") {
       if (req.method === "GET") return { status: 200, body: currentLimits() };
       if (req.method === "PUT") return saveLimits(await readBody(req));
@@ -394,7 +504,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         return { status: 400, body: { error: "Invalid name." } };
       }
       if (req.method === "GET") {
-        const entry = NAME_PATTERN.test(name) ? readRegistry(registry).find(e => e.name === name) : undefined;
+        const entry = NAME_PATTERN.test(name) ? readRegistry(registryPath).find(e => e.name === name) : undefined;
         if (!entry) return { status: 404, body: { error: `No such user "${name}".` } };
         audit(`revealed token for "${name}"`);
         return { status: 200, body: connect(entry) };
@@ -490,6 +600,13 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
 }
 
 async function main() {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
   const app = process.env.FLY_APP ?? "";
   if (!APP_PATTERN.test(app)) {
     console.error("Set FLY_APP to your Fly app name (3-30 chars: lowercase letters, digits, dashes).");
@@ -500,6 +617,13 @@ async function main() {
     console.error("Not logged in to Fly. Run: fly auth login");
     process.exit(1);
   }
+  const settingsFile = resolve(process.env.FLY_ADMIN_SETTINGS_FILE ?? join("reports", "fly-admin-settings.json"));
+  const usersFile = resolveUsersFile({ flag: args.usersFile, env: process.env.FLY_USERS_FILE, settingsFile });
+  const unsafeLocation = usersFileProblem(usersFile);
+  if (unsafeLocation) {
+    console.error(`${usersFile}: ${unsafeLocation}`);
+    process.exit(1);
+  }
   const key = randomBytes(24).toString("hex");
   const bootstrapCode = randomBytes(24).toString("hex");
   const bootstrapPin = String(randomInt(0, 1_000_000)).padStart(6, "0");
@@ -507,7 +631,8 @@ async function main() {
   const admin = createAdminServer({
     app,
     flyBin,
-    registry: resolve(process.env.FLY_USERS_FILE ?? join("reports", "fly-users.txt")),
+    registry: usersFile,
+    settingsFile,
     toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
     limitsFile: resolve(process.env.FLY_LIMITS_FILE ?? join("reports", "fly-limits.json")),
     flyToml: resolve("fly.toml"),
@@ -535,9 +660,10 @@ async function main() {
   }
   const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
   console.log(`Admin UI for ${app}: ${url}`);
+  console.log(`People list file: ${usersFile}`);
   console.log(`PIN: ${bootstrapPin}   (the page asks for it; three wrong tries burn the link)`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
-  if (!process.argv.includes("--no-open")) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});
+  if (!args.noOpen) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
