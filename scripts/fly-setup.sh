@@ -150,7 +150,7 @@ Connect a client (the token is in $TOKEN_FILE; never paste it into chat or commi
     export SIMPLEMDM_FLY_TOKEN="\$(cat $TOKEN_FILE)"
     codex mcp add simplemdm-fly --url $URL/mcp --bearer-token-env-var SIMPLEMDM_FLY_TOKEN
 
-  Claude Desktop: Settings > Connectors > Add custom connector
+  Claude Desktop: Customize > Connectors > + Add > Add custom connector
     URL: $URL/mcp   Sign-in method: API key   Send as: Authorization: Bearer
     Token: run  cat $TOKEN_FILE  and paste it
 
