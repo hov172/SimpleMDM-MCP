@@ -280,6 +280,134 @@
       : "No concurrency limit is set in fly.toml.";
   }
 
+  const MB = 1024 * 1024;
+  function formatBytes(n) {
+    if (n >= 1024 * MB) return `${(n / (1024 * MB)).toFixed(1)} GB`;
+    if (n >= MB) return `${(n / MB).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+  function ageText(iso) {
+    const days = Math.floor((Date.now() - Date.parse(iso)) / 86400000);
+    return days <= 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+  function textButton(label, className, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  // Saves a downloaded file through the browser: the bytes are fetched with the admin key (a plain
+  // link could not send it) and handed to a temporary object URL.
+  async function saveDownload(folder, path) {
+    const response = await fetch(`/api/storage/file?folder=${encodeURIComponent(folder)}&path=${encodeURIComponent(path)}`, { headers: { "x-admin-key": key }, credentials: "omit", cache: "no-store" });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `Download failed (${response.status})`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = path.split("/").pop();
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  async function toggleFiles(item, folder) {
+    const existing = item.nextElementSibling;
+    if (existing && existing.classList.contains("file-group")) {
+      while (item.nextElementSibling?.classList.contains("file-row")) item.nextElementSibling.remove();
+      existing.remove();
+      return;
+    }
+    const { files } = await working("Listing files…", () => api("GET", `/api/storage/files?folder=${encodeURIComponent(folder)}`));
+    const marker = document.createElement("li");
+    marker.className = "file-group file-row detail";
+    marker.textContent = files.length === 0 ? "No downloadable files in this folder." : `${files.length} file${files.length === 1 ? "" : "s"}`;
+    item.after(marker);
+    let anchor = marker;
+    for (const file of files) {
+      const row = document.createElement("li");
+      row.className = "file-row";
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = file.path;
+      const size = document.createElement("span");
+      size.className = "detail";
+      size.textContent = formatBytes(file.bytes);
+      const actions = document.createElement("span");
+      actions.className = "row-actions";
+      actions.append(textButton("Download", "btn btn-sm", () => guarded(() => working("Downloading…", () => saveDownload(folder, file.path)))));
+      row.append(name, size, actions);
+      anchor.after(row);
+      anchor = row;
+    }
+  }
+
+  function renderStorage(data) {
+    const list = $("storage-folders");
+    list.replaceChildren();
+    $("storage-grow-form").hidden = !data.volume;
+    $("storage-bar").hidden = true;
+    if (!data.volume) {
+      $("storage-chip").textContent = "No volume";
+      $("storage-usage").textContent = "There is no report volume yet. Deploy the app first.";
+      return;
+    }
+    $("storage-grow-gb").value = String(Math.min(data.maxGb, data.volume.sizeGb + 1));
+    $("storage-grow-gb").max = String(data.maxGb);
+    $("storage-grow-gb").min = String(data.volume.sizeGb + 1);
+    $("storage-chip").textContent = `${data.volume.sizeGb} GB volume (${data.volume.region})`;
+    if (data.machine !== "reachable") {
+      $("storage-usage").textContent = "The app's machine did not answer, so space and folders cannot be shown. It may still be starting; check again in a few seconds.";
+      return;
+    }
+    const { usedBytes, totalBytes, freeBytes } = data.filesystem;
+    const percent = Math.min(100, Math.round((usedBytes / totalBytes) * 100));
+    $("storage-bar").hidden = false;
+    $("storage-bar").className = percent >= 95 ? "bar full" : percent >= 80 ? "bar warn" : "bar";
+    $("storage-bar").setAttribute("aria-valuenow", String(percent));
+    $("storage-bar-fill").style.width = `${percent}%`;
+    $("storage-usage").textContent = `${formatBytes(usedBytes)} used of ${formatBytes(totalBytes)} (${formatBytes(freeBytes)} free). New reports stop below 100 MB free.`;
+    if (data.folders.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "empty-row";
+      empty.textContent = "No report folders yet.";
+      list.append(empty);
+      return;
+    }
+    for (const folder of data.folders) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "name";
+      label.textContent = folder.name;
+      const detail = document.createElement("span");
+      detail.className = "detail";
+      detail.textContent = `${formatBytes(folder.bytes)}, ${ageText(folder.modified)}`;
+      const actions = document.createElement("span");
+      actions.className = "row-actions";
+      actions.append(
+        textButton("Files", "btn btn-sm", () => guarded(() => toggleFiles(item, folder.name))),
+        textButton("Delete", "btn btn-sm btn-danger-ghost", () =>
+          guarded(async () => {
+            if (!(await askConfirm("Delete this report folder?", `${folder.name}\n\nIt is deleted from the Fly volume and cannot be recovered.`, "Delete"))) return;
+            renderStorage(await working("Deleting folder…", () => api("DELETE", `/api/storage/folder?name=${encodeURIComponent(folder.name)}`)));
+            toast("Folder deleted.");
+          }),
+        ),
+      );
+      item.append(label, detail, actions);
+      list.append(item);
+    }
+  }
+
+  function renderRetention(setting) {
+    $("retention-age").value = String(setting.maxAgeDays);
+    $("retention-keep").value = String(setting.keepLatest);
+    $("retention-source").textContent = setting.maxAgeDays === 0 ? "Off" : `On: after ${setting.maxAgeDays} days`;
+  }
+
   function renderLogs(lines) {
     const box = $("logs");
     box.replaceChildren();
@@ -364,6 +492,32 @@
       toast(result.adopted ? "Using the existing list at that path." : "List copied to the new path and now in use.");
     });
   });
+  $("storage-check").addEventListener("click", () =>
+    guarded(async () => renderStorage(await working("Checking storage (this may wake the machine)…", () => api("GET", "/api/storage")))),
+  );
+  $("storage-grow-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      const gb = Number($("storage-grow-gb").value);
+      if (!(await askConfirm("Make the volume bigger?", `The volume becomes ${gb} GB. Fly bills by size, and a volume cannot be made smaller again.`, "Grow volume"))) return;
+      renderStorage(await working("Growing the volume…", () => api("POST", "/api/storage/grow", { sizeGb: gb })));
+      toast("Volume grown.");
+    });
+  });
+  $("retention-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      renderRetention(await working("Saving and applying to Fly…", () => api("PUT", "/api/retention", { maxAgeDays: Number($("retention-age").value), keepLatest: Number($("retention-keep").value) })));
+      toast("Saved and applied. The app is restarting.");
+    });
+  });
+  $("retention-reset").addEventListener("click", () =>
+    guarded(async () => {
+      if (!(await askConfirm("Turn off automatic deletion?", "Old reports are kept until you delete them. The app restarts.", "Turn off"))) return;
+      renderRetention(await working("Saving and applying to Fly…", () => api("DELETE", "/api/retention")));
+      toast("Automatic deletion is off.");
+    }),
+  );
   $("limits-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
@@ -413,6 +567,7 @@
       }
       renderTools(await api("GET", "/api/tools"));
       renderLimits(await api("GET", "/api/limits"));
+      renderRetention(await api("GET", "/api/retention"));
       setStatus("ok", "Connected");
       await refreshLogs();
     } catch (error) {

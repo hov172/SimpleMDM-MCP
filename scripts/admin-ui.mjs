@@ -14,7 +14,7 @@
 // Exits after 30 minutes idle.
 //
 // Options: --users-file PATH (where the people list is kept), --no-open.
-// Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
+// Optional: FLY_BIN, FLY_USERS_FILE, FLY_RETENTION_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -28,6 +28,22 @@ const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
 const MAX_TOOL_PATTERNS = 300;
 const MAX_STARS = 6;
 const MAX_PATH_LENGTH = 500;
+const VOLUME_NAME = "reports_data";
+const MAX_VOLUME_GB = 10; // a volume can grow but never shrink, so growth is capped here (and billed by Fly)
+const FOLDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const LISTED_FOLDER = /^(\d+)\t(\d+)\t([^\t]+)$/;
+const VOLUME_ID = /^vol_[a-z0-9]+$/;
+const FILE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const MAX_FILE_DEPTH = 4;
+const WAKE_ATTEMPTS = 6;
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // the page holds a download in memory, so it is capped
+const RETENTION_AGE_VAR = "MCP_REPORTS_MAX_AGE_DAYS";
+const RETENTION_KEEP_VAR = "MCP_REPORTS_KEEP_LATEST";
+const DEFAULT_KEEP_LATEST = 3;
+const MAX_RETENTION_DAYS = 3650;
+const MAX_KEEP_LATEST = 100;
+// Fixed command, no caller input: free space of the volume, then size, age and name of each report folder.
+const REMOTE_LIST = `sh -c 'cd /app/reports && df -Pk . | tail -n 1 && for d in */; do [ -d "$d" ] && printf "%s\\t%s\\t%s\\n" "$(du -sk "$d" | cut -f1)" "$(stat -c %Y "$d")" "\${d%/}"; done'`;
 const PICKER_TIMEOUT_MS = 5 * 60 * 1000;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
@@ -79,9 +95,9 @@ const safeEqual = (a, b) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-function runFly(flyBin, args, input) {
+function runFly(flyBin, args, input, { maxBuffer = 4 * 1024 * 1024 } = {}) {
   return new Promise(done => {
-    const child = execFile(flyBin, args, { maxBuffer: 4 * 1024 * 1024, timeout: 120_000 }, (error, stdout, stderr) =>
+    const child = execFile(flyBin, args, { maxBuffer, timeout: 120_000 }, (error, stdout, stderr) =>
       done({ ok: !error, out: String(stdout), err: String(stderr) }),
     );
     if (input !== undefined) child.stdin.end(input);
@@ -166,6 +182,21 @@ function pickFileOnMac() {
   });
 }
 
+/** Parse the output of REMOTE_LIST. Anything that does not look right is dropped, never trusted. */
+function parseStorage(out) {
+  const lines = out.split("\n").map(line => line.replace(/\r$/, ""));
+  const df = lines.map(line => line.trim().split(/\s+/)).find(f => f.length >= 6 && f[5] === "/app/reports" && [1, 2, 3].every(i => /^\d+$/.test(f[i])));
+  if (!df) return undefined;
+  const folders = [];
+  for (const line of lines) {
+    const match = LISTED_FOLDER.exec(line);
+    if (!match || !FOLDER_NAME.test(match[3])) continue; // also drops lost+found
+    folders.push({ name: match[3], bytes: Number(match[1]) * 1024, modified: new Date(Number(match[2]) * 1000).toISOString() });
+  }
+  folders.sort((a, b) => (a.modified < b.modified ? 1 : -1));
+  return { filesystem: { totalBytes: Number(df[1]) * 1024, usedBytes: Number(df[2]) * 1024, freeBytes: Number(df[3]) * 1024 }, folders };
+}
+
 function readRegistry(path) {
   if (!existsSync(path)) return [];
   const entries = [];
@@ -246,7 +277,7 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), wake = null, wakeDelayMs = 3000, retentionFile = join("reports", "fly-retention.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
   let codeDeadline = Infinity;
   let registryPath = registry; // can be changed from the page
@@ -276,6 +307,144 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       : await runFly(flyBin, ["secrets", "unset", "-a", app, "MCP_HTTP_TOKENS"]);
     return result.ok;
   };
+
+  // ── report storage on the Fly volume ───────────────────────────────────────
+  // `fly ssh` does not wake a stopped machine. Ask the app's public health URL (the app starts on a
+  // request), then retry a few times. Only a "no started VMs" answer triggers this.
+  const wakeApp = wake ?? (async () => {
+    try { await fetch(`https://${app}.fly.dev/healthz`, { signal: AbortSignal.timeout(30_000) }); } catch { /* the retries below decide */ }
+  });
+  const sshRun = async (command, extra) => {
+    const args = ["ssh", "console", "-a", app, "-C", command];
+    let result = await runFly(flyBin, args, undefined, extra);
+    for (let attempt = 0; !result.ok && /no started VMs/i.test(result.err) && attempt < WAKE_ATTEMPTS; attempt++) {
+      if (attempt === 0) await wakeApp();
+      await new Promise(done => setTimeout(done, wakeDelayMs));
+      result = await runFly(flyBin, args, undefined, extra);
+    }
+    return result;
+  };
+  const loadVolume = async () => {
+    const result = await runFly(flyBin, ["volumes", "list", "-a", app, "--json"]);
+    if (!result.ok) throw new HttpError(502, "Could not ask Fly about the volume. Check that you are logged in (fly auth login).");
+    let list;
+    try { list = JSON.parse(result.out); } catch { throw new HttpError(502, "Fly answered with something unreadable."); }
+    const found = Array.isArray(list) ? list.find(v => v && v.name === VOLUME_NAME && VOLUME_ID.test(String(v.id))) : undefined;
+    return found ? { id: String(found.id), sizeGb: Number(found.size_gb), region: String(found.region ?? "") } : null;
+  };
+  const storageSnapshot = async () => {
+    const volume = await loadVolume();
+    if (!volume) return { volume: null, maxGb: MAX_VOLUME_GB };
+    const listed = await sshRun(REMOTE_LIST);
+    const parsed = listed.ok ? parseStorage(listed.out) : undefined;
+    return parsed ? { volume, ...parsed, machine: "reachable", maxGb: MAX_VOLUME_GB } : { volume, machine: "unreachable", maxGb: MAX_VOLUME_GB };
+  };
+  const deleteReportFolder = name =>
+    serialized(async () => {
+      if (typeof name !== "string" || !FOLDER_NAME.test(name)) return { status: 400, body: { error: "That is not a report folder name." } };
+      const before = await storageSnapshot();
+      if (before.machine !== "reachable") return { status: 502, body: { error: "Could not reach the app's machine to delete. It may still be starting; try again in a few seconds." } };
+      if (!before.folders.some(folder => folder.name === name)) return { status: 404, body: { error: "No such report folder." } };
+      const removed = await sshRun(`rm -rf -- /app/reports/${name}`);
+      if (!removed.ok) return { status: 502, body: { error: "Fly could not delete the folder. Nothing was changed on this page." } };
+      audit(`deleted report folder ${name}`);
+      return { status: 200, body: await storageSnapshot() };
+    });
+  // Files inside one report folder. Folder and file names are checked against strict patterns and
+  // against what the machine itself listed, so nothing the caller types is ever placed in a command.
+  const listFolderFiles = async folder => {
+    const listed = await sshRun(`sh -c 'cd /app/reports/${folder} && find . -type f -exec stat -c "%s %Y %n" {} + | head -n 500'`);
+    if (!listed.ok) return undefined;
+    const files = [];
+    for (const line of listed.out.split("\n")) {
+      const match = /^(\d+) (\d+) \.\/(.+)$/.exec(line.replace(/\r$/, ""));
+      if (!match) continue;
+      const parts = match[3].split("/");
+      if (parts.length > MAX_FILE_DEPTH || !parts.every(part => FILE_SEGMENT.test(part))) continue;
+      files.push({ path: match[3], bytes: Number(match[1]), modified: new Date(Number(match[2]) * 1000).toISOString() });
+    }
+    return files.sort((a, b) => (a.path < b.path ? -1 : 1));
+  };
+  const folderFiles = async url => {
+    const folder = url.searchParams.get("folder") ?? "";
+    if (!FOLDER_NAME.test(folder)) return { status: 400, body: { error: "That is not a report folder name." } };
+    const files = await listFolderFiles(folder);
+    return files ? { status: 200, body: { folder, files } } : { status: 502, body: { error: "Could not list that folder. It may not exist, or the machine is still starting." } };
+  };
+  const downloadFile = async url => {
+    const folder = url.searchParams.get("folder") ?? "";
+    const path = url.searchParams.get("path") ?? "";
+    if (!FOLDER_NAME.test(folder) || !path.split("/").every(part => FILE_SEGMENT.test(part))) return { status: 400, body: { error: "That is not a report file." } };
+    const files = await listFolderFiles(folder);
+    const entry = files?.find(file => file.path === path);
+    if (!entry) return { status: 404, body: { error: "No such file in that folder." } };
+    if (entry.bytes > MAX_DOWNLOAD_BYTES) return { status: 413, body: { error: `That file is ${Math.round(entry.bytes / 1048576)} MB. The page only downloads files up to ${MAX_DOWNLOAD_BYTES / 1048576} MB; use an AI client's download link for larger ones.` } };
+    const fetched = await sshRun(`sh -c 'echo BEGIN; base64 -w 0 /app/reports/${folder}/${path}; echo; echo END'`, { maxBuffer: 48 * 1024 * 1024 });
+    const encoded = fetched.ok ? /BEGIN\r?\n([A-Za-z0-9+/=]*)\r?\nEND/.exec(fetched.out)?.[1] : undefined;
+    const content = encoded === undefined ? undefined : Buffer.from(encoded, "base64");
+    if (!content || content.length !== entry.bytes) return { status: 502, body: { error: "The file did not arrive intact. Nothing was saved; try again." } };
+    audit(`downloaded report file ${folder}/${path} (${content.length} bytes)`);
+    return { status: 200, raw: content, filename: path.split("/").pop() };
+  };
+
+  // ── automatic deletion of old report folders (applied by the app itself) ────
+  const currentRetention = () => {
+    const base = { defaults: { maxAgeDays: 0, keepLatest: DEFAULT_KEEP_LATEST }, max: { maxAgeDays: MAX_RETENTION_DAYS, keepLatest: MAX_KEEP_LATEST } };
+    if (!existsSync(retentionFile)) return { maxAgeDays: 0, keepLatest: DEFAULT_KEEP_LATEST, source: "defaults", ...base };
+    const saved = JSON.parse(readFileSync(retentionFile, "utf8"));
+    return { maxAgeDays: saved.maxAgeDays, keepLatest: saved.keepLatest, source: "saved", ...base };
+  };
+  const restoreRetention = previous => {
+    if (previous === undefined) {
+      if (existsSync(retentionFile)) unlinkSync(retentionFile);
+    } else {
+      writeFileSync(retentionFile, previous, { mode: 0o600 });
+    }
+  };
+  const rangedWhole = (value, label, min, max) => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+      throw Object.assign(new Error(`${label} must be a whole number from ${min} to ${max}.`), { status: 400 });
+    }
+    return value;
+  };
+  const saveRetention = body =>
+    serialized(async () => {
+      const settings = { maxAgeDays: rangedWhole(body.maxAgeDays, "Days to keep", 0, MAX_RETENTION_DAYS), keepLatest: rangedWhole(body.keepLatest, "Newest to always keep", 1, MAX_KEEP_LATEST) };
+      const previous = existsSync(retentionFile) ? readFileSync(retentionFile, "utf8") : undefined;
+      mkdirSync(dirname(retentionFile), { recursive: true });
+      writeFileSync(retentionFile, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
+      const imported = await runFly(flyBin, ["secrets", "import", "-a", app], `${RETENTION_AGE_VAR}="${settings.maxAgeDays}"\n${RETENTION_KEEP_VAR}="${settings.keepLatest}"\n`);
+      if (!imported.ok) {
+        restoreRetention(previous);
+        return { status: 502, body: { error: "Fly rejected the update; the saved setting was not changed." } };
+      }
+      audit(`saved report retention (delete after ${settings.maxAgeDays} days, always keep newest ${settings.keepLatest} of each kind)`);
+      return { status: 200, body: currentRetention() };
+    });
+  const resetRetention = () =>
+    serialized(async () => {
+      const previous = existsSync(retentionFile) ? readFileSync(retentionFile, "utf8") : undefined;
+      restoreRetention(undefined);
+      if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, RETENTION_AGE_VAR, RETENTION_KEEP_VAR])).ok) {
+        restoreRetention(previous);
+        return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
+      }
+      audit("turned off automatic report deletion");
+      return { status: 200, body: currentRetention() };
+    });
+
+  const growVolume = body =>
+    serialized(async () => {
+      const size = body?.sizeGb;
+      if (!Number.isInteger(size) || size < 2 || size > MAX_VOLUME_GB) return { status: 400, body: { error: `Choose a whole number of GB from 2 to ${MAX_VOLUME_GB}.` } };
+      const volume = await loadVolume();
+      if (!volume) return { status: 404, body: { error: "There is no report volume yet. Deploy first." } };
+      if (size <= volume.sizeGb) return { status: 400, body: { error: `The volume is already ${volume.sizeGb} GB. A volume can only grow.` } };
+      const grown = await runFly(flyBin, ["volumes", "extend", volume.id, "-s", String(size), "-a", app, "--yes"]);
+      if (!grown.ok) return { status: 502, body: { error: "Fly could not grow the volume (a payment method may be needed)." } };
+      audit(`grew report volume from ${volume.sizeGb} GB to ${size} GB`);
+      return { status: 200, body: await storageSnapshot() };
+    });
 
   // Move to a different people file. An existing valid file is adopted as is (never overwritten, so
   // two computers can point at one shared file); a new path gets a copy of the current list. The old
@@ -502,6 +671,16 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       const folder = await pickFolder();
       return { status: 200, body: folder ? { path: join(folder, "fly-users.txt") } : { cancelled: true } };
     }
+    if (path === "/api/storage" && req.method === "GET") return { status: 200, body: await storageSnapshot() };
+    if (path === "/api/storage/folder" && req.method === "DELETE") return deleteReportFolder(url.searchParams.get("name"));
+    if (path === "/api/storage/files" && req.method === "GET") return folderFiles(url);
+    if (path === "/api/storage/file" && req.method === "GET") return downloadFile(url);
+    if (path === "/api/retention") {
+      if (req.method === "GET") return { status: 200, body: currentRetention() };
+      if (req.method === "PUT") return saveRetention(await readBody(req));
+      if (req.method === "DELETE") return resetRetention();
+    }
+    if (path === "/api/storage/grow" && req.method === "POST") return growVolume(await readBody(req));
     if (path === "/api/limits") {
       if (req.method === "GET") return { status: 200, body: currentLimits() };
       if (req.method === "PUT") return saveLimits(await readBody(req));
@@ -590,6 +769,10 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       // does not, or an open tab would keep the page alive forever.
       if (!(req.method === "GET" && url.pathname === "/api/users")) touch();
       const result = await api(req, url);
+      if (result.raw) {
+        res.writeHead(result.status, { ...SECURITY_HEADERS, "content-type": "application/octet-stream", "content-length": result.raw.length, "content-disposition": `attachment; filename="${result.filename}"` });
+        return res.end(result.raw);
+      }
       return send(result.status, result.body);
     } catch (error) {
       const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 500;
@@ -653,6 +836,7 @@ async function main() {
     settingsFile,
     toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
     limitsFile: resolve(process.env.FLY_LIMITS_FILE ?? join("reports", "fly-limits.json")),
+    retentionFile: resolve(process.env.FLY_RETENTION_FILE ?? join("reports", "fly-retention.json")),
     flyToml: resolve("fly.toml"),
     apiUrl: process.env.SIMPLEMDM_API_URL ?? DEFAULT_API_URL,
     key,

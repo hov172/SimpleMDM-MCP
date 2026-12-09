@@ -652,6 +652,9 @@ before the page opens.
 | `FLY_ADMIN_SETTINGS_FILE` | No | `reports/fly-admin-settings.json` | Where the admin UI remembers the people list file chosen on its page. |
 | `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin UI stores the tool allow/deny lists. |
 | `FLY_LIMITS_FILE` | No | `reports/fly-limits.json` | Where the admin UI stores the remote request limits. |
+| `FLY_RETENTION_FILE` | No | `reports/fly-retention.json` | Where the admin UI stores the automatic report deletion setting. |
+| `MCP_REPORTS_MAX_AGE_DAYS` | No | `0` (off) | Fly secret set by the admin page: delete report run folders older than this many days. |
+| `MCP_REPORTS_KEEP_LATEST` | No | `3` | Fly secret set by the admin page: always keep this many newest runs of each kind. |
 | `SIMPLEMDM_FLEET_CONCURRENCY` | No | `8` | Worker count for fleet-iteration analytics tools. Lower (`4`) if you see 429s; raise (`16`) only if your tenant tolerates it. |
 | `MAC_OS_ELIGIBILITY_OVERRIDE` | No | — | JSON object mapping model-prefix → max-macOS-major. Patches the built-in support table used by `get_os_eligibility` without redeploying. Example: `{"Mac16,":15,"MacBookPro18,":15}`. |
 | `CURRENT_SUPPORTED_OS_OVERRIDE` | No | — | JSON object overriding the currently-shipping major per platform (used as the OS-lag baseline by `get_compliance_violators`). Example: `{"mac":26,"ios":26,"ipad":26}`. Update on each Apple major release. |

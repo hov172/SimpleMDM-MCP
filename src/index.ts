@@ -14,7 +14,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { assertFreeSpace, confineToReports, confineToSubfolder, describeOutput, downloadUrl, hiddenReportPrefixes, linkTtlSeconds, listReportFiles, readReportChunk } from "./reportFiles.js";
+import { assertFreeSpace, pruneReports, retentionFromEnv, confineToReports, confineToSubfolder, describeOutput, downloadUrl, hiddenReportPrefixes, linkTtlSeconds, listReportFiles, readReportChunk } from "./reportFiles.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,8 +80,21 @@ const isRemoteCall = (): boolean => callerContext.getStore()?.remote === true;
 /** A report folder named by a caller. Remote callers are confined to reports/; local callers keep any path. */
 const userReportPath = (p: string): string => {
   if (!isRemoteCall()) return resolveReportPath(p);
-  assertFreeSpace();
+  prepareRemoteRun();
   return confineToSubfolder(p);
+};
+/** Before a remote report run: apply the retention setting, then make sure there is room. */
+const pruneNow = (): void => {
+  try {
+    const removed = pruneReports(retentionFromEnv());
+    if (removed.length > 0) console.error(`[reports] retention removed ${removed.length} old folder(s): ${removed.join(", ")}`);
+  } catch (error) {
+    console.error(`[reports] retention skipped: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+const prepareRemoteRun = (): void => {
+  pruneNow();
+  assertFreeSpace();
 };
 /** Folders of report tools that are turned off stay unreadable through the file tools. */
 const hiddenFolders = (): string[] => hiddenReportPrefixes(tool => EXPOSED_NAMES.has(tool));
@@ -4223,7 +4236,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
         const ts = new Date();
         const dDate = ts.toISOString().slice(0, 10).replace(/-/g, "");
         const dTime = ts.toISOString().slice(11, 19).replace(/:/g, "");
-        if (isRemoteCall()) assertFreeSpace();
+        if (isRemoteCall()) prepareRemoteRun();
         const dynOutDir = resolveReportPath(`reports/dynamic-${dDate}-${dTime}`);
         const dynResult = await buildDynamicDossier(spec, { rows }).write(dynOutDir, { format, reportOnly });
         // Always-on bundle artifacts (manifest.sha256, <dir>.zip; xlsx if a report-table exists).
@@ -4306,7 +4319,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const now = new Date();
       const date = now.toISOString().slice(0, 10).replace(/-/g, "");
       const time = now.toISOString().slice(11, 19).replace(/:/g, "");
-      if (isRemoteCall()) assertFreeSpace();
+      if (isRemoteCall()) prepareRemoteRun();
       const outDir = resolveReportPath(`reports/${report}-${date}-${time}`);
 
       const generated = await runReport({ report, scope, format, reportOnly, outDir, search });
@@ -5076,6 +5089,7 @@ async function main(): Promise<void> {
 
   if (process.env.MCP_TRANSPORT === "http") {
     const tokens = parseTokens(process.env.MCP_HTTP_TOKEN, process.env.MCP_HTTP_TOKENS);
+    pruneNow(); // apply the retention setting whenever the app wakes
     startHttpServer(createServer, tokens, Number(process.env.PORT ?? 8080), {
       rateLimitPerMin: limitFromEnv(process.env.MCP_HTTP_RATE_LIMIT, DEFAULT_RATE_LIMIT_PER_MIN),
       authFailPerMin: limitFromEnv(process.env.MCP_HTTP_AUTH_FAIL_LIMIT, DEFAULT_AUTH_FAIL_PER_MIN),
