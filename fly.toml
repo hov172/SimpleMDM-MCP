@@ -1,0 +1,26 @@
+app = "your-app-name"   # change to a globally unique name, or pass -a <app> to fly commands
+primary_region = "iad"
+
+[build]
+
+[env]
+  MCP_TRANSPORT = "http"
+  PORT = "8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

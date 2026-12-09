@@ -2,6 +2,7 @@
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { startHttpServer } from "./httpTransport.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -4966,8 +4967,12 @@ async function main(): Promise<void> {
   }
   if (USE_LOCAL_APP) await checkLocalApp();
 
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  if (process.env.MCP_TRANSPORT === "http") {
+    const token = process.env.MCP_HTTP_TOKEN ?? "";
+    startHttpServer(server, token, Number(process.env.PORT ?? 8080));
+  } else {
+    await server.connect(new StdioServerTransport());
+  }
 
   const shutdown = async (signal: string) => {
     console.error(`Received ${signal}, shutting down.`);

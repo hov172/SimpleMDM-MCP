@@ -1,0 +1,179 @@
+# Connect to a hosted simplemdm-mcp server
+
+For someone who has been given access to a simplemdm-mcp server running on Fly.io.
+You do **not** need Fly.io, Docker, or a SimpleMDM key. You only need two things from
+the server owner:
+
+| You need | Looks like |
+|---|---|
+| **URL** | `https://<app>.fly.dev/mcp` |
+| **Token** | a 64-character string |
+
+> **Treat the token like a password.** It lets you read live fleet data (device names,
+> serials, users). Don't paste it into chats, tickets, or git. The owner should send
+> it through a password manager or another secure channel.
+
+## For the owner: giving someone access
+
+1. Send the URL and the current token securely (not by plain email or chat).
+2. Tell them only **one client can be connected at a time**: if two people connect, the
+   newer one replaces the older one.
+3. To revoke everyone, rotate the token (see "Operations" in
+   [fly-deploy.md](./fly-deploy.md)). There is one shared token, so rotating it
+   disconnects everybody and you hand out the new one.
+
+## 1. Check you can reach it
+
+```bash
+curl https://<app>.fly.dev/healthz        # -> ok
+```
+
+The first request after a quiet period can take several seconds while the server wakes.
+
+Then check your token works:
+
+```bash
+curl -s -X POST https://<app>.fly.dev/mcp \
+  -H "authorization: Bearer <TOKEN>" \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+```
+
+You should see `"serverInfo":{"name":"simplemdm-mcp"...}`. A `401 unauthorized` means
+the token is wrong.
+
+The commands above work as-is on **macOS and Linux** (bash/zsh). On **Windows**, use
+PowerShell (not `cmd.exe`):
+
+```powershell
+$URL = "https://<app>.fly.dev"
+$TOKEN = "<TOKEN>"
+
+Invoke-RestMethod "$URL/healthz"                      # -> ok
+
+$body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+(Invoke-WebRequest -Method Post -Uri "$URL/mcp" `
+  -Headers @{ Authorization = "Bearer $TOKEN"; Accept = "application/json, text/event-stream" } `
+  -ContentType "application/json" -Body $body).Content
+```
+
+A `401` shows up in PowerShell as a thrown error ("The remote server returned an error:
+(401) Unauthorized"), which also means the token is wrong.
+
+## 2. Add it to your client
+
+### Claude Code
+
+```bash
+claude mcp add --transport http simplemdm-fly https://<app>.fly.dev/mcp \
+  --header "Authorization: Bearer <TOKEN>"
+```
+
+- **Windows:** put the whole command on **one line** (the `\` line break above is bash
+  only), in PowerShell or `cmd.exe`:
+  `claude mcp add --transport http simplemdm-fly https://<app>.fly.dev/mcp --header "Authorization: Bearer <TOKEN>"`
+- **Linux:** same command as macOS.
+- Add `--scope user` to make it available in every project (default is the current folder only).
+- Start a **new** Claude Code session, run `/mcp`, and check `simplemdm-fly` shows as connected.
+- The token is stored in `~/.claude.json` (or the project's `.claude.json`). Don't commit or share that file.
+
+### Claude Desktop
+
+Claude Desktop only runs local (stdio) servers from its config file, so use the
+`mcp-remote` bridge:
+
+```json
+{
+  "mcpServers": {
+    "simplemdm-fly": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote",
+        "https://<app>.fly.dev/mcp",
+        "--header", "Authorization: Bearer <TOKEN>"
+      ]
+    }
+  }
+}
+```
+
+Config file location:
+
+| OS | Path |
+|---|---|
+| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Linux | No official Claude Desktop build. Use Claude Code, the MCP Inspector, or another client that supports remote MCP. |
+
+On **Windows**, `npx` is a script that Claude Desktop often can't launch directly. If the
+server fails to start, wrap it in `cmd`:
+
+```json
+{
+  "mcpServers": {
+    "simplemdm-fly": {
+      "command": "cmd",
+      "args": [
+        "/c", "npx", "-y", "mcp-remote",
+        "https://<app>.fly.dev/mcp",
+        "--header", "Authorization: Bearer <TOKEN>"
+      ]
+    }
+  }
+}
+```
+
+Restart Claude Desktop afterwards (quit from the tray icon, not just close the window).
+Requires Node.js (https://nodejs.org). Some versions mishandle spaces in
+`--header`; if it fails, put the token in an env var instead:
+`"env": { "AUTH_HEADER": "Bearer <TOKEN>" }` and use `"--header", "Authorization:${AUTH_HEADER}"`.
+
+### Any other client that supports remote (Streamable HTTP) MCP
+
+Use these settings:
+
+- **Transport:** Streamable HTTP
+- **URL:** `https://<app>.fly.dev/mcp`
+- **Header:** `Authorization: Bearer <TOKEN>`
+
+Check your client's docs for where those go. Clients that only support stdio need the
+`mcp-remote` bridge shown above.
+
+### Test with MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+Pick Streamable HTTP, enter the URL, add the `Authorization` header, connect, then
+**List Tools**.
+
+## 3. Try it
+
+Ask your assistant something that calls SimpleMDM, for example:
+
+- "How many devices are enrolled in SimpleMDM?"
+- "Which Macs haven't checked in for 90 days?"
+
+If it answers with real numbers, you're connected.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `401 unauthorized` | Wrong, mistyped, or rotated token. Ask the owner for the current one. |
+| Connection times out the first time | Server was asleep. Retry after ~10 seconds. |
+| `/mcp` shows failed | Check URL ends in `/mcp` and the header is exactly `Authorization: Bearer <TOKEN>` (one space, no quotes inside the value). |
+| You got disconnected | Someone else connected; only one session at a time. Reconnect (restart your client session). |
+| Tool calls return SimpleMDM errors | Server-side API key problem. Tell the owner; you can't fix it from your side. |
+| Write actions (wipe, lock, etc.) fail with 403 | By design: the server's SimpleMDM key is read-only. |
+
+## Stop using it
+
+```bash
+claude mcp remove simplemdm-fly
+```
+
+For other clients, delete the server entry from their config. Tell the owner if you no
+longer need access so they can rotate the token.
