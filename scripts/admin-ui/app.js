@@ -120,6 +120,7 @@
     $("reveal").hidden = false;
     $("reveal-empty").hidden = true;
     $("reveal").dataset.token = details.token;
+    $("reveal").dataset.person = details.name;
     $("reveal").dataset.command = details.command;
   }
 
@@ -128,10 +129,12 @@
     $("reveal-empty").hidden = false;
     for (const id of ["r-url", "r-token", "r-command"]) $(id).textContent = "";
     delete $("reveal").dataset.token;
+    delete $("reveal").dataset.person;
     delete $("reveal").dataset.command;
   }
 
   function renderUsers(names) {
+    remember(names);
     const list = $("users");
     $("user-count").textContent = String(names.length);
     list.replaceChildren();
@@ -175,6 +178,28 @@
       list.append(item);
     }
   }
+
+  // Picks up people added or removed outside this page (for example with fly-users.sh).
+  const POLL_MS = 10_000;
+  let knownUsers = "";
+  const remember = names => (knownUsers = names.join("\n"));
+  async function pollUsers() {
+    if (document.hidden || !key) return;
+    try {
+      const { users } = await api("GET", "/api/users");
+      if (users.join("\n") === knownUsers) return;
+      renderUsers(users);
+      const shown = $("reveal").hidden ? undefined : $("reveal").dataset.person;
+      if (shown && !users.includes(shown)) hideReveal();
+      setStatus("ok", "Connected");
+    } catch {
+      setStatus("err", "Not connected"); // the admin UI stopped, or the key is gone
+    }
+  }
+  setInterval(pollUsers, POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void pollUsers();
+  });
 
   async function refreshUsers() {
     renderUsers((await api("GET", "/api/users")).users);

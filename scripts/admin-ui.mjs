@@ -436,7 +436,9 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
         const exchanged = await exchange(req);
         return send(exchanged.status, exchanged.body);
       }
-      touch(); // only authenticated requests count as activity
+      // Only authenticated requests count as activity. The page's background poll of the people list
+      // does not, or an open tab would keep the page alive forever.
+      if (!(req.method === "GET" && url.pathname === "/api/users")) touch();
       const result = await api(req, url);
       return send(result.status, result.body);
     } catch (error) {

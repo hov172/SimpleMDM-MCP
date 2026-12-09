@@ -570,3 +570,37 @@ test("page asks for the PIN before opening a session", async () => {
     assert.match(html, /id="pin-input"[^>]*inputmode="numeric"/);
   } finally { await admin.close(); }
 });
+
+test("polling the people list does not keep the idle timer alive, but real actions do", async () => {
+  let idled = false;
+  const { admin, call } = await start({ idleMs: 200, onIdle: () => { idled = true; } });
+  try {
+    const until = Date.now() + 700;
+    while (Date.now() < until && !idled) {
+      assert.equal((await call("GET", "/api/users")).status, 200);
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.ok(idled, "idle callback fired even though the list was being polled");
+  } finally { await admin.close(); }
+
+  let idled2 = false;
+  const second = await start({ idleMs: 200, onIdle: () => { idled2 = true; } });
+  try {
+    const until = Date.now() + 450;
+    while (Date.now() < until) {
+      await second.call("GET", "/api/status");
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.ok(!idled2, "real activity keeps the page alive");
+  } finally { await second.admin.close(); }
+});
+
+test("page script polls the people list and stops when the tab is hidden", async () => {
+  const { admin, call } = await start();
+  try {
+    const js = (await call("GET", "/app.js", { key: "" })).text;
+    assert.match(js, /setInterval\(/);
+    assert.match(js, /document\.hidden/);
+    assert.match(js, /\/api\/users/);
+  } finally { await admin.close(); }
+});
