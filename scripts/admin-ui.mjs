@@ -3,7 +3,8 @@
 //
 //   FLY_APP=<app> node scripts/admin-ui.mjs [--no-open]
 //
-// Serves a small page on 127.0.0.1 (random port) and prints a one-time link. The link carries a
+// Serves a small page on 127.0.0.1 (port 47300, or any free port if that is busy) and prints a one-time link
+// and a 6-digit PIN. The link carries a
 // single-use code that the page swaps for a per-launch key held only in the page's memory.
 // It manages per-person MCP tokens through the same registry file as scripts/fly-users.sh
 // (reports/fly-users.txt) and applies them to Fly with `fly secrets import` over stdin.

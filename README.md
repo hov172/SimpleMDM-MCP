@@ -646,7 +646,8 @@ before the page opens.
 | `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin UI. |
 | `ADMIN_UI_PORT` | No | `47300` | Local admin UI port. Unset: tries 47300, then any free port; an explicit value never falls back. |
 | `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. |
-| `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin UI and `scripts/fly-users.*`. |
+| `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin UI and `scripts/fly-users.*`. For the admin UI it ranks below `--users-file PATH` and above the choice saved from the page (`scripts/fly-users.*` ignore the saved choice). |
+| `FLY_ADMIN_SETTINGS_FILE` | No | `reports/fly-admin-settings.json` | Where the admin UI remembers the people list file chosen on its page. |
 | `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin UI stores the tool allow/deny lists. |
 | `FLY_LIMITS_FILE` | No | `reports/fly-limits.json` | Where the admin UI stores the remote request limits. |
 | `SIMPLEMDM_FLEET_CONCURRENCY` | No | `8` | Worker count for fleet-iteration analytics tools. Lower (`4`) if you see 429s; raise (`16`) only if your tenant tolerates it. |
