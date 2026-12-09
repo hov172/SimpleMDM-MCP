@@ -6,8 +6,9 @@ primary_region = "iad"
 [env]
   MCP_TRANSPORT = "http"
   PORT = "8080"
-  # These write files to the container's temporary disk, which remote clients cannot fetch.
-  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,run_device_logs_audit,run_config_backup,run_report_diff,run_inventory_report,generate_report"
+  # The report tools write under /app/reports, which is the volume below. Callers read the files back
+  # with read_report_file or the signed links the tools return. To hide a tool, set
+  # SIMPLEMDM_TOOL_DENYLIST here (or per person on the admin page).
 
 [http_service]
   internal_port = 8080
@@ -30,6 +31,14 @@ primary_region = "iad"
     timeout = "5s"
     grace_period = "10s"
 
+# Report files live here so they survive restarts and the diff tool can compare runs. One volume
+# attaches to one machine, so this app runs one machine. fly deploy creates the volume the first time.
+[[mounts]]
+  source = "reports_data"
+  destination = "/app/reports"
+  initial_size = "1gb"
+
+# Building a full inventory or a Word/PDF report needs more than 512 MB.
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "512mb"
+  memory = "1gb"

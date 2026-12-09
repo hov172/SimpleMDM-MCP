@@ -13,6 +13,8 @@ import {
   Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { confineToReports, describeOutput, downloadUrl, linkTtlSeconds, listReportFiles, readReportChunk } from "./reportFiles.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,6 +72,17 @@ const PKG_VERSION: string = (() => {
 // with cwd "/" (or "~"), which would send reports/ writes to the wrong place.
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const resolveReportPath = (p: string): string => p.startsWith("/") ? p : resolve(PKG_ROOT, p);
+
+// Whether the tool call in progress came over HTTP. Set around handleTool, so the report tools can
+// confine a remote caller to the reports folder without every handler taking a new argument.
+const callerContext = new AsyncLocalStorage<{ remote: boolean }>();
+const isRemoteCall = (): boolean => callerContext.getStore()?.remote === true;
+/** A report folder named by a caller. Remote callers are confined to reports/; local callers keep any path. */
+const userReportPath = (p: string): string => (isRemoteCall() ? confineToReports(p) : resolveReportPath(p));
+/** Names (and, for remote callers, signed links) for what a report tool wrote. Never fails the tool. */
+const describeSafe = async (dir: string): Promise<Record<string, unknown>> => {
+  try { return { ...(await describeOutput(dir, { remote: isRemoteCall() })) }; } catch { return { output_dir: dir }; }
+};
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -1862,6 +1875,20 @@ export const TOOLS: Tool[] = [
       out_dir: { type: "string", description: "Custom output directory path." },
     }}},
 
+  { name: "list_report_files",
+    description: "List the report files this server has written (audits, inventories, logs audits, config backups, diffs), newest first, with sizes and free disk space. Over HTTP each file also gets a short-lived download link a person can open in a browser. Read a file with read_report_file.",
+    inputSchema: { type: "object", properties: {
+      dir: { type: "string", description: "Only this folder inside reports/, e.g. audit-2026-12-09. Default: everything." },
+    }}},
+
+  { name: "read_report_file",
+    description: "Read one report file in pages through the normal tool channel, so it works in any AI client. Text files come back as text; anything else (docx, pdf, archives) as base64. Call again with offset set to next_offset until next_offset is null. Path is relative to reports/, e.g. audit-2026-12-09/report.md.",
+    inputSchema: { type: "object", required: ["path"], properties: {
+      path: { type: "string", description: "File path inside reports/ (from list_report_files or a report tool's output_files)." },
+      offset: { type: "number", description: "Byte offset to start from (default 0). Use the previous next_offset." },
+      length: { type: "number", description: "Bytes per page (default 60000, max 200000; base64 pages are smaller)." },
+    }}},
+
   { name: "run_config_backup",
     description: "Disaster-recovery export of the tenant's reproducible configuration: custom configuration profiles (actual downloaded mobileconfig XML), custom declarations (downloaded content), scripts (with content), assignment groups, device groups, custom attributes, and native-profile metadata. Writes files plus a sha256 manifest under reports/config-backup-<timestamp>/ (local only, never committed). Read-only against the API. Note: native SimpleMDM-built profiles have no download endpoint — only their metadata is captured.",
     inputSchema: { type: "object", properties: {
@@ -3582,7 +3609,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const customOutDir = args.out_dir as string | undefined;
 
       const dateStr = new Date().toISOString().slice(0, 10);
-      const outDir = resolveReportPath(customOutDir ?? `reports/audit-${dateStr}`);
+      const outDir = userReportPath(customOutDir ?? `reports/audit-${dateStr}`);
 
       const here = dirname(fileURLToPath(import.meta.url));
       const cliPath = resolve(here, "reports", "cli.js");
@@ -3618,7 +3645,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           summary: summaryContent,
           report: reportContent ? reportContent.slice(0, 15000) : undefined,
           report_truncated: reportContent.length > 15000,
-          output_dir: outDir
+          ...(await describeSafe(outDir)),
         };
       } catch (err: any) {
         return {
@@ -3643,7 +3670,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const customOutDir = args.out_dir as string | undefined;
 
       const dateStr = new Date().toISOString().slice(0, 10);
-      const outDir = resolveReportPath(customOutDir ?? `reports/logs-audit-${dateStr}`);
+      const outDir = userReportPath(customOutDir ?? `reports/logs-audit-${dateStr}`);
 
       const here = dirname(fileURLToPath(import.meta.url));
       const cliPath = resolve(here, "reports", "cli.js");
@@ -3679,7 +3706,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           summary: summaryContent,
           report: reportContent ? reportContent.slice(0, 15000) : undefined,
           report_truncated: reportContent.length > 15000,
-          output_dir: outDir
+          ...(await describeSafe(outDir)),
         };
       } catch (err: any) {
         return {
@@ -3693,7 +3720,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
 
     case "run_config_backup": {
       const ts = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
-      const outDir = resolveReportPath(typeof args.out_dir === "string" && args.out_dir ? String(args.out_dir) : `reports/config-backup-${ts}`);
+      const outDir = userReportPath(typeof args.out_dir === "string" && args.out_dir ? String(args.out_dir) : `reports/config-backup-${ts}`);
       const errors: Array<{ item: string; error: string }> = [];
       const manifestFiles: Array<{ file: string; bytes: number; sha256: string }> = [];
       const safeName = (v: unknown) => String(v ?? "unnamed").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60);
@@ -3756,6 +3783,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       // Re-read to include the manifest itself in the returned file list only.
       return {
         out_dir: outDir,
+        ...(await describeSafe(outDir)),
         counts,
         files: manifestFiles.length,
         errors,
@@ -3790,6 +3818,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
         findings_new_count: d.findingsNew.length, findings_resolved_count: d.findingsResolved.length,
         counts_before: d.countsBefore, counts_after: d.countsAfter,
         diff_file: mdName, markdown,
+        ...(await describeSafe(afterDir)),
       };
     }
 
@@ -3807,7 +3836,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const allowPartial = args.allow_partial === true;
       const raw = args.raw === true;
       const customOutDir = args.out_dir as string | undefined;
-      const outDirArg = customOutDir ? resolveReportPath(customOutDir) : undefined;
+      const outDirArg = customOutDir ? userReportPath(customOutDir) : undefined;
 
       const here = dirname(fileURLToPath(import.meta.url));
       const cliPath = resolve(here, "reports", "cli.js");
@@ -3843,7 +3872,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           summary: summary || undefined,
           report: report ? report.slice(0, 15000) : undefined,
           report_truncated: report.length > 15000,
-          output_dir: outDir,
+          ...(outDir ? await describeSafe(outDir) : {}),
         };
       } catch (err: any) {
         // exit 2 with outputs on disk = partial per-device data (by design,
@@ -3857,7 +3886,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           stdout: err.stdout,
           stderr: err.stderr,
           summary: summary || undefined,
-          output_dir: outDir,
+          ...(outDir ? await describeSafe(outDir) : {}),
         };
       }
     }
@@ -4196,7 +4225,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           dynResult.files.push(...extras.files.map((f) => ({ name: f.name, description: f.description, rows: null, sha256: "" })));
           dynResult.skipped.push(...extras.skipped);
         }
-        return dynResult;
+        return { ...dynResult, ...(await describeSafe(dynOutDir)) };
       }
 
       // Map scope object → LegacySelector; enforce confirm-all for whole-fleet.
@@ -4272,7 +4301,25 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const time = now.toISOString().slice(11, 19).replace(/:/g, "");
       const outDir = resolveReportPath(`reports/${report}-${date}-${time}`);
 
-      return runReport({ report, scope, format, reportOnly, outDir, search });
+      const generated = await runReport({ report, scope, format, reportOnly, outDir, search });
+      return generated && typeof generated === "object" && !("error" in generated) ? { ...generated, ...(await describeSafe(outDir)) } : generated;
+    }
+
+    case "list_report_files": {
+      const listed = listReportFiles(typeof args.dir === "string" && args.dir ? args.dir : undefined);
+      return {
+        ...listed,
+        ...(isRemoteCall() ? {
+          download_links: listed.files.slice(0, 25).map(f => ({ path: f.path, url: downloadUrl(f.path) })),
+          link_expires_in_seconds: linkTtlSeconds(),
+        } : {}),
+      };
+    }
+
+    case "read_report_file": {
+      const offset = args.offset === undefined ? 0 : Number(args.offset);
+      const length = args.length === undefined ? undefined : Number(args.length);
+      return readReportChunk(String(args.path ?? ""), offset, length);
     }
 
     case "recommend_fixes": {
@@ -4967,7 +5014,7 @@ handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (
     }
     // ── End write-safety gate ────────────────────────────────────────────
 
-    const result = await handleTool(name, args as Args);
+    const result = await callerContext.run({ remote: Boolean(caller) }, () => handleTool(name, args as Args));
     const prefixes = INVALIDATION_MAP[name];
     if (prefixes?.length) cacheInvalidate(...prefixes);
     // Fire-and-forget: findings publishing must never add latency to a

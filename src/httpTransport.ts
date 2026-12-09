@@ -1,3 +1,4 @@
+import { resolveDownload, sendDownload } from "./reportFiles.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -188,6 +189,17 @@ export function startHttpServer(
     lastAuthReport = now;
   };
 
+  // Signed report download links. The signature is the credential: no bearer token, valid for minutes,
+  // bound to one file. Wrong signatures are throttled with the same counters as wrong tokens.
+  const serveDownload = (req: IncomingMessage, res: ServerResponse): void => {
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed");
+    const found = resolveDownload(req);
+    if (found.status === 200) return sendDownload(req, res, found.file);
+    if (found.status === 404) return send(res, 404, "not found");
+    const wait = Math.max(failedAuth.hit(sourceOf(req)), failedAuthAll.hit("all"));
+    return wait ? tooMany(res, wait) : send(res, 403, "invalid or expired link");
+  };
+
   const openSession = async (owner: string): Promise<StreamableHTTPServerTransport> => {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
@@ -208,6 +220,7 @@ export function startHttpServer(
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
+    if (path.startsWith("/dl/")) return serveDownload(req, res);
     if (path !== "/mcp") return send(res, 404, "not found");
     // A valid token is never throttled by failures, so a forged address or a flood of bad guesses
     // cannot lock a real person out. Only wrong attempts are counted and answered with 429.

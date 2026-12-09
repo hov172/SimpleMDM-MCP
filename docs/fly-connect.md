@@ -210,6 +210,20 @@ Ask your assistant something that calls SimpleMDM, for example:
 
 If it answers with real numbers, you're connected.
 
+## Getting report files
+
+The report tools (`run_fleet_audit`, `run_inventory_report`, `run_device_logs_audit`,
+`run_report_diff`, `run_config_backup`, `generate_report`) work from every client above. Each one
+returns a summary and the start of the report in the chat. To get the whole file:
+
+- **Ask the assistant to read it:** "read the full report" makes it call `read_report_file` and page
+  through the file. This works in Claude Code, Claude Desktop, Codex and any other client.
+- **Or open a link:** the result includes `download_links`. Open one in a browser to save the file
+  (Word, PDF, CSV and so on). Links work for 15 minutes and only for that file.
+- **Or ask for the list:** "list the report files" calls `list_report_files`.
+
+If a link says it is invalid or expired, ask the assistant to list the files again for fresh links.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

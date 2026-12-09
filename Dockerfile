@@ -47,7 +47,7 @@ COPY --from=build --chown=node:node /app/data ./data
 # this; it lets `node scripts/logs-audit.mjs --format all` render the dossier
 # in-container: pandoc (md→html/docx), WeasyPrint (html→pdf with footer page
 # numbers), plus base fonts. Bundling the host-side audit scripts too.
-RUN apk add --no-cache pandoc-cli weasyprint font-dejavu fontconfig
+RUN apk add --no-cache pandoc-cli weasyprint font-dejavu fontconfig su-exec
 COPY --chown=node:node scripts ./scripts
 
 # The report tools (run_fleet_audit / run_device_logs_audit / run_inventory_report)
@@ -60,7 +60,9 @@ COPY --chown=node:node scripts ./scripts
 # per-session --rm container.
 RUN mkdir -p /app/reports /app/audit_log && chown node:node /app/reports /app/audit_log
 
-USER node
+# Start as root only so the entrypoint can make a mounted Fly volume writable, then run as node.
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+ENTRYPOINT ["docker-entrypoint.sh"]
 
 # Only used when MCP_TRANSPORT=http (remote mode); the default stdio mode opens no port.
 EXPOSE 8080
