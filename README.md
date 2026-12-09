@@ -12,6 +12,7 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - [What this lets you do](#what-this-lets-you-do)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
+- [Run it remotely on Fly.io](#run-it-remotely-on-flyio)
 - [Install](#install)
 - [Connect a client](#connect-a-client)
 - [Enable write actions](#enable-write-actions)
@@ -25,7 +26,6 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - [Resources](#resources)
 - [Prompts](#prompts)
 - [API key permissions](#api-key-permissions)
-- [Run it remotely on Fly.io](#run-it-remotely-on-flyio)
 - [Environment variables](#environment-variables)
 - [Claude Code permissions (settings.json)](#claude-code-permissions-settingsjson)
 - [Security](#security)
@@ -113,6 +113,31 @@ harmless no-ops on read-only deployments.)
 Replace `your-api-key-here` with a key from **SimpleMDM > Settings > API Keys**. Use a read-only key unless you plan to enable writes.
 
 If you don't want Docker, see the source install under [Install](#install) below.
+Sharing with several people, or no local Docker? See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
+
+---
+
+## Run it remotely on Fly.io
+
+The server can also run as a bearer-token-protected remote service, so several people can
+connect from Claude Code, Claude Desktop, Codex or any client that supports remote MCP. One
+command sets everything up (needs a Fly account and a read-only SimpleMDM key):
+
+```bash
+scripts/fly-setup.sh --app <your-unique-app-name>          # macOS / Linux
+.\scripts\fly-setup.ps1 -App <your-unique-app-name>        # Windows PowerShell
+```
+
+See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths)
+and [`docs/fly-connect.md`](docs/fly-connect.md) (client setup for every platform).
+Remote callers cannot request device secrets, and tokens are per person and revocable.
+Remote callers are **read-only** unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`,
+requests are rate limited (`MCP_HTTP_RATE_LIMIT`, default 120/min per token), wrong bearer
+attempts are throttled (`MCP_HTTP_AUTH_FAIL_LIMIT`, default 10/min per source address, plus a
+global budget of 10x that), and `GET /healthz` is the unauthenticated health check. To manage
+people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
+on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
+before the page opens.
 
 ---
 
@@ -596,28 +621,6 @@ The server ships workflow **prompts** — templated starting points selectable f
 Start with read-only. Add write permissions only if you need them, and only for the specific domains required. Two independent gates apply: the server's `SIMPLEMDM_ALLOW_WRITES=true` env flag AND the key's SimpleMDM-side permission — a write tool answers "Write actions are disabled" when the env flag is off, and `SimpleMDM 403` when the key lacks the scope. Both messages tell you which gate to open.
 
 ---
-
-## Run it remotely on Fly.io
-
-The server can also run as a bearer-token-protected remote service, so several people can
-connect from Claude Code, Claude Desktop, Codex or any client that supports remote MCP. One
-command sets everything up (needs a Fly account and a read-only SimpleMDM key):
-
-```bash
-scripts/fly-setup.sh --app <your-unique-app-name>          # macOS / Linux
-.\scripts\fly-setup.ps1 -App <your-unique-app-name>        # Windows PowerShell
-```
-
-See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths)
-and [`docs/fly-connect.md`](docs/fly-connect.md) (client setup for every platform).
-Remote callers cannot request device secrets, and tokens are per person and revocable.
-Remote callers are **read-only** unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`,
-requests are rate limited (`MCP_HTTP_RATE_LIMIT`, default 120/min per token), wrong bearer
-attempts are throttled (`MCP_HTTP_AUTH_FAIL_LIMIT`, default 10/min per source address, plus a
-global budget of 10x that), and `GET /healthz` is the unauthenticated health check. To manage
-people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
-on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
-before the page opens.
 
 ## Environment variables
 
