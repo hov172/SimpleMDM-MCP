@@ -67,7 +67,7 @@ executes it. Semantics that matter:
 The **execute response is the raw SimpleMDM API result** — there is no
 `executed: true` wrapper. The absence of a `write_gate` field is what indicates
 the write actually ran. `targets` resolve only for writes that name devices
-(`device_id`/`device_ids`); other writes show `targets: []` with `args` as the
+(`device_id`/`device_ids`, first 25 resolved via a read call; unresolvable ids are flagged `unresolved: true`); other writes show `targets: []` with `args` as the
 source of truth.
 
 ## `dry_run`
@@ -111,6 +111,7 @@ Docker example includes the mount).
 | `SIMPLEMDM_CONFIRM_MODE` | `on` (when writes enabled) | `off` executes high/critical directly; read per-call; `off` logs a startup stderr warning |
 | `SIMPLEMDM_CONFIRM_TTL_SECONDS` | `120` | Token lifetime; malformed values fail closed to 120 |
 | `MCP_WRITE_AUDIT_DIR` | `audit_log/` | JSONL audit destination |
+| `MCP_HTTP_ALLOW_WRITES` | unset | HTTP transport only — remote callers are read-only unless this is `true` (on top of `SIMPLEMDM_ALLOW_WRITES`) |
 
 ## Interactions worth knowing
 
@@ -122,6 +123,11 @@ Docker example includes the mount).
   403s every write even when the server-side gate approves. Running with a
   read-only key plus `SIMPLEMDM_ALLOW_WRITES=true` is a safe way to exercise
   the gate end-to-end (plans issue, executions 403).
+- **Remote (HTTP) callers are read-only by default** — with `MCP_TRANSPORT=http`,
+  write tools are hidden from `tools/list` and refused on `tools/call` unless the
+  operator also sets `MCP_HTTP_ALLOW_WRITES=true`; when allowed, the same gate
+  (tiers, `dry_run`, confirm tokens, audit log) applies. `show_secrets` is
+  refused for every remote caller regardless.
 - **The 9 gated workflow prompts** walk the client through this machinery in a
   fixed order — see [`workflow-prompts.md`](workflow-prompts.md).
 

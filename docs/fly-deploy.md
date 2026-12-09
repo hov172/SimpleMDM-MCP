@@ -104,6 +104,8 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
 - **Many people at once.** Each client gets its own independent MCP session (up to 25).
   A session belongs to the token that opened it, and idle sessions expire after 30 minutes.
   Logs show the token *name* when a session opens (never the token).
+- Request bodies over 4 MiB get `413`; invalid JSON gets `400`. Every response carries
+  `Strict-Transport-Security` and `X-Content-Type-Options: nosniff`.
 
 ## Built-in protections in HTTP mode
 
@@ -112,6 +114,12 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
   could return them. Also make sure the SimpleMDM key lacks the *Device Secrets* permission.
 - `fly.toml` sets `SIMPLEMDM_TOOL_DENYLIST` to hide the report tools that write files to the
   container's temporary disk, where remote clients cannot fetch them.
+- Remote callers are **read-only by default**: write tools are hidden from `tools/list` and
+  refused, unless you set `MCP_HTTP_ALLOW_WRITES=true` (see the configuration reference).
+- Per-token rate limit (default 120 requests/minute) and a wrong-token throttle (default 10
+  wrong attempts/minute per address, plus a global budget of 10 times that); both answer
+  `429` with `Retry-After`, and a valid token is never throttled by other people's failures.
+  `fly.toml` also caps concurrent requests per machine (soft 20, hard 25).
 - Every tool call is logged as `[http] tool call: <tool> by "<token name>"` (no arguments,
   no tokens). View with `fly logs -a <your-app>`.
 
@@ -170,6 +178,7 @@ primary_region = "iad"        # pick the region nearest you: fly platform region
 [env]
   MCP_TRANSPORT = "http"
   PORT = "8080"
+  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,..."   # shipped value hides the file-writing report tools
 
 [http_service]
   internal_port = 8080
@@ -177,7 +186,15 @@ primary_region = "iad"        # pick the region nearest you: fly platform region
   auto_stop_machines = "stop"   # stops when idle, wakes on request
   auto_start_machines = true
   min_machines_running = 0
+
+  [http_service.concurrency]    # per-machine request cap, not a rate limit
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 25
+  # ...plus a /healthz [[http_service.checks]] block and a shared-cpu-1x / 512mb [[vm]]
 ```
+
+The snippet is abbreviated; keep the rest of the shipped file as is.
 
 `min_machines_running = 0` keeps cost low; the first request after idle is slow.
 Set it to `1` if you want it always warm.
@@ -243,8 +260,9 @@ example `openssl rand -hex 32` once per person, kept in a password manager). To 
 one person, set the secret again without their entry.
 
 **Easier: `scripts/fly-users.sh`.** It keeps the name/token list in a local, gitignored
-file (`reports/fly-users.txt`) and pushes it to Fly for you (bash; on Windows use WSL or
-Git Bash):
+file (`reports/fly-users.txt`) and pushes it to Fly for you (bash; on Windows use
+`scripts/fly-users.ps1` with the same commands, or WSL / Git Bash). A fifth command, `apply`,
+pushes the registry to Fly again:
 
 ```bash
 export FLY_APP=<your-app>
@@ -261,15 +279,21 @@ scripts/fly-users.sh remove alice   # revoke
 FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
 ```
 
+It listens on port 47300 by default (`ADMIN_UI_PORT` overrides; if 47300 is busy and you did not
+set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries it writes under
+`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json` (override paths with
+`FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`, `FLY_LIMITS_FILE`). Run it from the repo root so it
+finds `fly.toml`.
+
 It lists people, creates and revokes tokens, sets request limits, reveals a person's connect details, edits the tool
 allow and deny lists, and shows the app's recent logs. How it protects itself: it listens on `127.0.0.1` only; the URL it prints
 is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
-(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive). Every action (create, reveal,
-revoke, tool lists, key replacement) is logged to the terminal with a timestamp and never with a
-secret. Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
+(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive). Every action (page opened, wrong PIN, create, reveal,
+revoke, tool lists, limits, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
+and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
 people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can
 show a person's token again; only the future server-side admin (hashed tokens) avoids that. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
 checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
@@ -388,7 +412,10 @@ Then ask: "How many devices are enrolled in SimpleMDM?"
 - **Health check failing:** the server must listen on `0.0.0.0:8080`. Don't override
   `PORT` unless you also change `internal_port`.
 - **401 on `/mcp`:** wrong or stale token, or the header isn't `Authorization: Bearer <token>`.
-- **400 "no active session":** the client sent a request before `initialize`. Reconnect.
+- **400 "no session; send initialize first":** the client sent a request before `initialize`. Reconnect.
+- **429 "too many requests":** over the per-token rate limit or the wrong-token throttle. Wait for
+  the `Retry-After` seconds; raise `MCP_HTTP_RATE_LIMIT` if real use needs more.
+- **403 "session belongs to another token":** a session id was reused with a different token.
 - **503 "too many active sessions":** the 25-session cap is full. Idle sessions expire after 30
   minutes, or restart the app (`fly apps restart <your-app>`).
 - **404 "unknown or expired session":** the session timed out or the server restarted. The

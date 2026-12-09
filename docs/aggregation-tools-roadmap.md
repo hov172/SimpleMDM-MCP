@@ -15,7 +15,7 @@ Status legend per tool: `[shipped]` `[rejected]` `[deferred]`.
 | Tool | Status | What it answers |
 |------|--------|-----------------|
 | `get_top_installed_apps` | `[shipped]` | Which apps are everywhere? |
-| `get_app_coverage(bundle_id)` | `[shipped]` | Is X on every Mac? |
+| `get_app_coverage(bundle_identifier)` | `[shipped]` | Is X on every Mac? |
 | `get_stale_devices(days)` | `[shipped]` | Which devices have gone dark? |
 | `get_storage_health` | `[shipped]` | Who's about to run out of disk / battery? |
 | `get_unmanaged_apps` | `[shipped]` | What's installed but not managed? |
@@ -27,7 +27,7 @@ Status legend per tool: `[shipped]` `[rejected]` `[deferred]`.
 | Tool | Status | Notes |
 |------|--------|-------|
 | `get_app_version_drift(bundle_identifier)` | `[shipped]` | Version distribution + per-device rows. Action: `update_installed_app` / `push_apps_to_group`. |
-| `get_compliance_violators(rules)` | `[shipped]` | Single call returning enrolled devices failing one or more checks. OS-lag baseline is the per-platform currently-shipping major (override via `CURRENT_SUPPORTED_OS_OVERRIDE`); pass `skip_os_check: true` to focus on hard-compliance signals only. Returns a `failure_counts` rollup. |
+| `get_compliance_violators` | `[shipped]` | Single call returning enrolled devices failing one or more checks. OS-lag baseline is the per-platform currently-shipping major (override via `CURRENT_SUPPORTED_OS_OVERRIDE`); pass `skip_os_check: true` to focus on hard-compliance signals only. Returns a `failure_counts` rollup. |
 | `get_devices_missing_profile(profile_id)` | `[shipped]` | Coverage check; mirrors `get_app_coverage` for profiles. |
 | `get_dep_unassigned` | `[shipped]` | DEP devices not yet assigned to a SimpleMDM enrollment. |
 | `get_pending_commands(min_age_hours)` | `[shipped]` | Reads global /logs and pairs sent vs acknowledged events. Returns empty if /logs doesn't expose command events. |
@@ -104,7 +104,7 @@ Drafted but removed before merge — would have produced misleading or empty out
 
 ### Caching
 - All list endpoints, `collectDevices()` fleet iterations, and per-device `collectInstalledApps()` calls are cached in-memory with a configurable TTL (default 5 min, `SIMPLEMDM_CACHE_TTL_MS`). Repeated calls within the TTL window return instantly from cache — zero API calls, minimal token usage.
-- Write operations automatically invalidate affected cache entries (all 87 write tools are mapped to cache key prefixes in `INVALIDATION_MAP` — full coverage is enforced by `test/cacheInvalidation.test.mjs` since 0.30.4). Cross-resource invalidation is handled (e.g. `assign_app_to_group` clears both `/assignment_groups` and `/apps` caches).
+- Write operations automatically invalidate affected cache entries (all 87 write tools have an `INVALIDATION_MAP` entry (83 map to cache key prefixes; `update_account` and the three MunkiReport write tools deliberately map to none) — full coverage is enforced by `test/cacheInvalidation.test.mjs` since 0.30.4). Cross-resource invalidation is handled (e.g. `assign_app_to_group` clears both `/assignment_groups` and `/apps` caches).
 - Concurrent identical requests are deduplicated (stampede protection) so only one fetch runs.
 - Set `SIMPLEMDM_CACHE_TTL_MS=0` to disable caching entirely.
 
@@ -140,7 +140,7 @@ When adding a new tool, consider whether an empty/null result could be misinterp
 
 ## Testing strategy
 
-The report engine now has a **golden-fixture parity suite** (`test/golden/` + `golden-parity.test.mjs`) plus ~48 test files covering tool dispatch with mocked fetch, cache invalidation coverage, schema helpers, and the MCP stdio smoke test; `npm test` (build + full suite) is the gate. Live-tenant analytics remain exercised only against real tenants by design.
+The report engine now has a **golden-fixture parity suite** (`test/golden/` + `golden-parity.test.mjs`) plus ~79 test files covering tool dispatch with mocked fetch, cache invalidation coverage, schema helpers, and the MCP stdio smoke test; `npm test` (build + full suite) is the gate. Live-tenant analytics remain exercised only against real tenants by design.
 
 Until that changes, the validation contract is:
 
@@ -159,7 +159,7 @@ Open work (not yet started):
 - **0.5.0**: 28 derived tools shipped. Minor bump (additive, no breaking changes).
 - **0.6.0**: Auto-pagination on all list tools, in-memory TTL cache with automatic write-invalidation, response slimming for heavy list endpoints, stable OS-lag baseline for `get_compliance_violators`.
 - **Update on each macOS major release**: bump `table_last_updated` and the `MACOS_SUPPORT_TABLE` rows in `src/index.ts`. This is a forced minor bump because it changes tool output; document the table delta in the CHANGELOG.
-- **Tool-count drift**: the README and `docs/tools.md` quote the current count (`200`); update them in the same commit that adds/removes a tool. `test/toolCount.test.mjs` enforces the documented count against the static registry.
+- **Tool-count drift**: the README and `docs/tools.md` quote the current count (`203`); update them in the same commit that adds/removes a tool. `test/toolCount.test.mjs` enforces the documented count against the static registry.
 - **Sparse-field surveys**: when a customer reports that one of the optional-field tools returns empty, capture the field name and tenant settings in `docs/aggregation-tools-roadmap.md` so future maintainers know the conditions under which it works.
 
 ---

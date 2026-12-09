@@ -43,7 +43,7 @@ curl -s -X POST https://<app>.fly.dev/mcp \
 ```
 
 You should see `"serverInfo":{"name":"simplemdm-mcp"...}`. A `401 unauthorized` means
-the token is wrong.
+the token is wrong (repeated wrong attempts from one address get `429`).
 
 The commands above work as-is on **macOS and Linux** (bash/zsh). On **Windows**, use
 PowerShell (not `cmd.exe`):
@@ -218,7 +218,8 @@ If it answers with real numbers, you're connected.
 | `404 unknown or expired session` / tools stop working after a while | Your session timed out (30 idle minutes) or the server restarted. Start a new client session. |
 | `503 too many active sessions` | The server is at its 25-session limit. Try again shortly or tell the owner. |
 | Tool calls return SimpleMDM errors | Server-side API key problem. Tell the owner; you can't fix it from your side. |
-| Write actions (wipe, lock, etc.) fail with 403 | By design: the server's SimpleMDM key is read-only. |
+| `429 too many requests` | You hit the per-token rate limit (default 120/minute) or too many wrong-token attempts came from your address. Wait for the `Retry-After` seconds. |
+| Write tools (wipe, lock, etc.) are missing or refused | By design: remote callers are read-only unless the owner enabled `MCP_HTTP_ALLOW_WRITES`, and the server's SimpleMDM key is normally read-only too. `show_secrets` is always refused remotely. |
 
 ## Stop using it
 

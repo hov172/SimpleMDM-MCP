@@ -15,6 +15,7 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - [Install](#install)
 - [Connect a client](#connect-a-client)
 - [Enable write actions](#enable-write-actions)
+- [Write safety](#write-safety)
 - [Examples](#examples)
 - [Fleet Audit (/audit)](#fleet-audit-audit)
 - [Device Logs Audit (/logs-audit)](#device-logs-audit-logs-audit)
@@ -24,6 +25,7 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - [Resources](#resources)
 - [Prompts](#prompts)
 - [API key permissions](#api-key-permissions)
+- [Run it remotely on Fly.io](#run-it-remotely-on-flyio)
 - [Environment variables](#environment-variables)
 - [Claude Code permissions (settings.json)](#claude-code-permissions-settingsjson)
 - [Security](#security)
@@ -609,6 +611,13 @@ scripts/fly-setup.sh --app <your-unique-app-name>          # macOS / Linux
 See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths)
 and [`docs/fly-connect.md`](docs/fly-connect.md) (client setup for every platform).
 Remote callers cannot request device secrets, and tokens are per person and revocable.
+Remote callers are **read-only** unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`,
+requests are rate limited (`MCP_HTTP_RATE_LIMIT`, default 120/min per token), wrong bearer
+attempts are throttled (`MCP_HTTP_AUTH_FAIL_LIMIT`, default 10/min per source address, plus a
+global budget of 10x that), and `GET /healthz` is the unauthenticated health check. To manage
+people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
+on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
+before the page opens.
 
 ## Environment variables
 
@@ -629,6 +638,17 @@ Remote callers cannot request device secrets, and tokens are per person and revo
 | `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |
 | `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Each person can be revoked separately; logs show the name. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
+| `SIMPLEMDM_CONFIRM_MODE` | No | `on` | `off` lets high/critical write tools execute without a confirm token (read per call; logs a stderr warning at startup when writes are enabled). See [Write safety](#write-safety). |
+| `SIMPLEMDM_CONFIRM_TTL_SECONDS` | No | `120` | Confirm-token lifetime in seconds; invalid values fall back to `120` with a stderr warning. |
+| `MCP_WRITE_AUDIT_DIR` | No | `audit_log` | Directory for the write-safety JSONL audit trail (relative paths resolve under the install root). |
+| `SIMPLEMDM_API_URL` | No | `https://a.simplemdm.com/api/v1` | Read only by `scripts/fly-setup.*` and `scripts/admin-ui.mjs` (testing only; leave unset). The server itself always uses the SimpleMDM API base URL built into `src/simplemdm-client.ts`. |
+| `FLY_APP` | Admin UI | — | Fly app name for `scripts/admin-ui.mjs`. |
+| `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin UI. |
+| `ADMIN_UI_PORT` | No | `47300` | Local admin UI port. Unset: tries 47300, then any free port; an explicit value never falls back. |
+| `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. |
+| `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin UI and `scripts/fly-users.*`. |
+| `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin UI stores the tool allow/deny lists. |
+| `FLY_LIMITS_FILE` | No | `reports/fly-limits.json` | Where the admin UI stores the remote request limits. |
 | `SIMPLEMDM_FLEET_CONCURRENCY` | No | `8` | Worker count for fleet-iteration analytics tools. Lower (`4`) if you see 429s; raise (`16`) only if your tenant tolerates it. |
 | `MAC_OS_ELIGIBILITY_OVERRIDE` | No | — | JSON object mapping model-prefix → max-macOS-major. Patches the built-in support table used by `get_os_eligibility` without redeploying. Example: `{"Mac16,":15,"MacBookPro18,":15}`. |
 | `CURRENT_SUPPORTED_OS_OVERRIDE` | No | — | JSON object overriding the currently-shipping major per platform (used as the OS-lag baseline by `get_compliance_violators`). Example: `{"mac":26,"ios":26,"ipad":26}`. Update on each Apple major release. |

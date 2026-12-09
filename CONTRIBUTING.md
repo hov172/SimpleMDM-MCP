@@ -29,9 +29,11 @@ npm run dev      # runs src/index.ts via tsx (no build step)
 - If you add a new MCP tool, update:
   - the tool definition + `case` handler in `src/index.ts`
   - the per-domain tool tables in `docs/tools.md` under the right heading, AND the
-    tool-count line in **both** `README.md` and `docs/tools.md` (`test/toolCount.test.mjs`
-    enforces the documented count against the registry in both files)
-  - the tool count in `README.md` (search for "tools covering the full SimpleMDM API surface")
+    tool-count line (`The server registers **N tools** ...`) in **both** `README.md` and
+    `docs/tools.md` (`test/toolCount.test.mjs` enforces the documented count against the
+    registry in both files)
+  - if it is a write tool, also add it to `WRITE_TOOLS` and `INVALIDATION_MAP` in
+    `src/index.ts` (`test/cacheInvalidation.test.mjs` enforces cache-invalidation coverage)
   - a line in `CHANGELOG.md` under `[Unreleased]`
   - if it's a derived/aggregation tool, also add it to `docs/aggregation-tools-roadmap.md` with `[shipped]` and the appropriate tier
 - If your tool depends on static knowledge (e.g. a hardcoded table) or could
@@ -47,21 +49,25 @@ npm run dev      # runs src/index.ts via tsx (no build step)
 
 ```bash
 npm run build          # must succeed on Node 18 / 20 / 22
-npm test               # runs unit tests via node:test
+npm test               # builds, then runs the node:test suite
 npm pack --dry-run     # inspect tarball contents if packaging changed
 ```
 
-CI runs `npm run build` across the Node version matrix on every push and PR.
+CI (`.github/workflows/build.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high`
+and `npm run build` across the Node 18/20/22 matrix on every push and PR to `main`. CI does
+not run the test suite, so run `npm test` locally.
 
 ## Tests
 
 Unit tests live in `test/` and run via Node's built-in `node:test` runner — no
 test framework dependency. The `test` script builds first and then runs
-`node --test test/*.mjs test/reports/*.mjs`, so tests always exercise the compiled `dist/` output.
+`node --test test/*.mjs test/reports/*.mjs test/findings/*.mjs test/safety/*.mjs`, so tests
+always exercise the compiled `dist/` output.
 
-Coverage spans ~48 test files: pure helpers, tool dispatch with mocked `fetch`
+Coverage spans ~80 test files: pure helpers, tool dispatch with mocked `fetch`
 (`test/mock_api.test.mjs`), cache-invalidation coverage enforcement, the report
-engine (`test/reports/`), a golden-fixture parity suite (`test/golden/` — see its
+engine (`test/reports/`), the findings middleware (`test/findings/`), the write-safety layer
+(`test/safety/`), a golden-fixture parity suite (`test/golden/` — see its
 README; regenerate with `node test/golden/capture.mjs` after intentional output
 changes and commit the diff), and an MCP stdio smoke test. Nothing hits a live
 SimpleMDM tenant. If you add

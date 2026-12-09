@@ -23,7 +23,7 @@ docker run --rm -i --env-file .env \
 #   "simplemdm-mcp:$V"
 
 # Optional: expose only a subset of tools (runtime setting, no rebuild needed) —
-# useful for local/small models that cannot ingest the full 300+ tool catalog:
+# useful for local/small models that cannot ingest the full 200+ tool catalog:
 # docker run --rm -i --env-file .env \
 #   -e SIMPLEMDM_TOOL_ALLOWLIST=check_for_update,get_fleet_summary,list_devices,get_device \
 #   "simplemdm-mcp:$V"
