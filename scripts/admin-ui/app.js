@@ -135,11 +135,12 @@
     "claude-code": d => d.command,
     "claude-desktop": d =>
       [
-        "In Claude Desktop: Settings > Connectors > Add > Add custom connector",
-        `1. URL: ${d.url}`,
+        "In Claude Desktop: Customize > Connectors > + Add > Add custom connector",
+        `1. URL: ${d.url}   then click Continue`,
         "2. Sign-in method: choose API key",
         `3. Key: paste only this token: ${d.token}`,
-        "4. Send as: choose Authorization: Bearer from the menu (it adds the word Bearer for you)",
+        "4. Send as: choose Authorization: Bearer from the menu (it adds the word Bearer for you), then click Add",
+        "5. In a chat, use the + button (lower left) > Connectors and toggle it on",
         "Paste these into the connector form only, never into a chat.",
       ].join("\n"),
     "claude-desktop-bridge": d =>
