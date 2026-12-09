@@ -82,8 +82,9 @@ claude mcp add --transport http simplemdm-fly https://<app>.fly.dev/mcp \
 
 ### Claude Desktop
 
-**Recommended: add it as a custom connector (no config file, no Node.js).** Claude Desktop
-supports a static bearer token through the connector's "API key" sign-in method.
+**Recommended: add it as a custom connector (no config file, no Node.js).**
+Claude Desktop supports a static bearer token through the connector's "API key" sign-in method.
+A step by step version with a troubleshooting table: [`fly-connect-desktop.md`](fly-connect-desktop.md).
 
 1. Go to **Customize > Connectors**.
 2. Click **+ Add** > **Add custom connector**.
