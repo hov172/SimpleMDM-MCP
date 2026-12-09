@@ -60,3 +60,12 @@ If you suspect a key has been exposed:
 2. Remove the old key from `claude_desktop_config.json`, `~/.codex/config.toml`,
    any `.env` files, and any MCP client configs that reference it.
 3. Audit recent fleet activity in SimpleMDM's audit log.
+
+## Running it remotely (HTTP mode)
+
+`MCP_TRANSPORT=http` exposes the server on the network, so treat the bearer tokens like passwords:
+
+- Use a read-only SimpleMDM key and give each person their own token (`MCP_HTTP_TOKENS`) so access can be revoked individually.
+- Remote callers are refused `show_secrets`, and report tools that write files can be hidden with `SIMPLEMDM_TOOL_DENYLIST`.
+- Tokens do not expire. Rotate them when someone leaves, or periodically.
+- Never commit tokens, `reports/`, or `.env`. See [`docs/fly-deploy.md`](docs/fly-deploy.md).

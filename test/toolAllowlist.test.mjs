@@ -57,3 +57,13 @@ test("stdio: allowlisted server lists only matching tools and refuses hidden one
     child.kill("SIGTERM"); await new Promise((r) => child.once("exit", r));
   }
 });
+
+test("filterTools: denylist hides tools and combines with the allowlist", () => {
+  const denied = filterTools(TOOLS, undefined, "run_*, generate_report").tools.map(t => t.name);
+  assert.ok(!denied.includes("run_fleet_audit"));
+  assert.ok(!denied.includes("generate_report"));
+  assert.ok(denied.includes("get_fleet_summary"));
+  const both = filterTools(TOOLS, "get_*", "get_device").tools.map(t => t.name);
+  assert.ok(both.includes("get_fleet_summary"));
+  assert.ok(!both.includes("get_device"));
+});

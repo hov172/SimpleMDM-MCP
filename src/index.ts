@@ -4832,29 +4832,37 @@ export function createServer(): Server {
 // tools/list advertises (and what tools/call accepts). Unset/empty = every tool.
 // Purpose: local models (Ollama etc.) choke on the ~24k-token schema of all 300+
 // tools; a short allowlist brings the prompt down to a few hundred tokens.
-export function filterTools(tools: Tool[], spec: string | undefined): { tools: Tool[]; unmatched: string[] } {
-  const patterns = (spec ?? "").split(",").map(s => s.trim()).filter(Boolean);
-  if (patterns.length === 0) return { tools, unmatched: [] };
+export function filterTools(tools: Tool[], spec: string | undefined, denySpec?: string): { tools: Tool[]; unmatched: string[] } {
+  const split = (v: string | undefined): string[] => (v ?? "").split(",").map(s => s.trim()).filter(Boolean);
   const escape = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const regexes = patterns.map(p => new RegExp("^" + p.split("*").map(escape).join(".*") + "$"));
-  const kept = tools.filter(t => regexes.some(r => r.test(t.name)));
-  const unmatched = patterns.filter((_, i) => !tools.some(t => regexes[i].test(t.name)));
+  const toRegex = (p: string): RegExp => new RegExp("^" + p.split("*").map(escape).join(".*") + "$");
+  const patterns = split(spec);
+  const allow = patterns.map(toRegex);
+  const deny = split(denySpec).map(toRegex);
+  const kept = tools.filter(t => (allow.length === 0 || allow.some(r => r.test(t.name))) && !deny.some(r => r.test(t.name)));
+  const unmatched = patterns.filter((_, i) => !tools.some(t => allow[i].test(t.name)));
   return { tools: kept, unmatched };
 }
 
-const EXPOSED = filterTools(TOOLS, process.env.SIMPLEMDM_TOOL_ALLOWLIST);
+const EXPOSED = filterTools(TOOLS, process.env.SIMPLEMDM_TOOL_ALLOWLIST, process.env.SIMPLEMDM_TOOL_DENYLIST);
 const EXPOSED_NAMES = new Set(EXPOSED.tools.map(t => t.name));
 if (EXPOSED.tools.length !== TOOLS.length) {
-  console.error(`[tool-allowlist] exposing ${EXPOSED.tools.length} of ${TOOLS.length} tools (SIMPLEMDM_TOOL_ALLOWLIST)` +
+  console.error(`[tool-allowlist] exposing ${EXPOSED.tools.length} of ${TOOLS.length} tools (SIMPLEMDM_TOOL_ALLOWLIST / SIMPLEMDM_TOOL_DENYLIST)` +
     (EXPOSED.unmatched.length ? `; patterns matching nothing: ${EXPOSED.unmatched.join(", ")}` : ""));
 }
 
 handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: EXPOSED.tools })));
 
-handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (req) => {
+handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   const { name, arguments: args = {} } = req.params;
   if (!EXPOSED_NAMES.has(name)) {
-    return { content: [{ type: "text", text: `Tool "${name}" is not exposed by this server (SIMPLEMDM_TOOL_ALLOWLIST).` }], isError: true };
+    return { content: [{ type: "text", text: `Tool "${name}" is not exposed by this server (SIMPLEMDM_TOOL_ALLOWLIST / SIMPLEMDM_TOOL_DENYLIST).` }], isError: true };
+  }
+  // Remote (HTTP) callers carry the name of the token they authenticated with.
+  const caller = extra.authInfo?.clientId;
+  if (caller) console.error(`[http] tool call: ${name} by "${caller}"`);
+  if (caller && args.show_secrets) {
+    return { content: [{ type: "text", text: "show_secrets is disabled for remote HTTP callers: it returns FileVault keys and device passwords. Use a local server for that." }], isError: true };
   }
   // Tracks whether we got past validateArgs before a throw, so the catch block
   // below can tell a client error (bad/missing arguments -- never worth a fleet

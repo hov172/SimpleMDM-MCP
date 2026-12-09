@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Remote HTTP mode** (`MCP_TRANSPORT=http`) — Streamable HTTP on `PORT` with bearer-token auth (`MCP_HTTP_TOKEN` shared, or `MCP_HTTP_TOKENS` per person). One independent MCP session per client (25 max, 30-minute idle expiry), each bound to the token that opened it; `/healthz` is unauthenticated. `fly.toml`, `scripts/fly-users.sh` (per-person token management) and Fly.io deploy/connect guides.
+- `SIMPLEMDM_TOOL_DENYLIST` — hide tools by name or glob, applied after the allowlist.
+- Tool calls from remote callers are logged by token name (never arguments or tokens).
+
+### Security
+- Remote HTTP callers cannot request `show_secrets` (FileVault keys, firmware/recovery-lock passwords, bypass codes, admin passwords); use a local server for that.
+- `.dockerignore` now excludes `reports`, `audit_export`, `audit_log` and logs so local fleet data never enters a remote build context.
+
 ### Documentation
 - **OpenCode + Ollama: verified working recipe** — `codemode: false` on the MCP server entry (OpenCode v2 otherwise hides MCP tools behind an `execute` tool, which is why local models returned empty "stop" messages), a short custom agent prompt (~3k-token turns instead of ~23k), raised provider timeouts, `small_model` for titles, `OLLAMA_KEEP_ALIVE=-1`. qwen3:14b on a 16 GB M2 calls `get_fleet_summary` and answers in ~3.5 min. `examples/opencode.json` updated accordingly.
 

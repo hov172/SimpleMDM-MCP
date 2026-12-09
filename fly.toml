@@ -6,6 +6,8 @@ primary_region = "iad"
 [env]
   MCP_TRANSPORT = "http"
   PORT = "8080"
+  # These write files to the container's temporary disk, which remote clients cannot fetch.
+  SIMPLEMDM_TOOL_DENYLIST = "run_fleet_audit,run_device_logs_audit,run_config_backup,run_report_diff,run_inventory_report,generate_report"
 
 [http_service]
   internal_port = 8080

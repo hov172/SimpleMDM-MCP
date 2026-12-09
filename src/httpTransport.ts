@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server as
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 
 const MIN_TOKEN_LENGTH = 32;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -73,6 +74,11 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
+/** Attach the authenticated token name so tool handlers can see who is calling. */
+function withCaller(req: IncomingMessage, caller: string): IncomingMessage & { auth: AuthInfo } {
+  return Object.assign(req, { auth: { token: "", clientId: caller, scopes: [] } });
+}
+
 function isInitialize(body: unknown): boolean {
   return typeof body === "object" && body !== null && (body as { method?: string }).method === "initialize";
 }
@@ -82,8 +88,22 @@ function isInitialize(body: unknown): boolean {
  * independent Server per client session so several people can connect at once.
  * Sessions are tied to the token that created them and expire after 30 idle minutes.
  */
-export function startHttpServer(makeServer: () => Server, tokens: readonly TokenEntry[], port: number): HttpServer {
+export interface HttpLimits {
+  readonly maxSessions?: number;
+  readonly idleMs?: number;
+  readonly sweepMs?: number;
+}
+
+export function startHttpServer(
+  makeServer: () => Server,
+  tokens: readonly TokenEntry[],
+  port: number,
+  limits: HttpLimits = {},
+): HttpServer {
   if (tokens.length === 0) throw new Error("At least one token is required.");
+  const maxSessions = limits.maxSessions ?? MAX_SESSIONS;
+  const idleMs = limits.idleMs ?? SESSION_IDLE_MS;
+  const sweepMs = limits.sweepMs ?? SWEEP_INTERVAL_MS;
   const sessions = new Map<string, Session>();
 
   const openSession = async (owner: string): Promise<StreamableHTTPServerTransport> => {
@@ -117,14 +137,14 @@ export function startHttpServer(makeServer: () => Server, tokens: readonly Token
       if (session.owner !== caller) return send(res, 403, "session belongs to another token");
       session.lastSeen = Date.now();
       const body = req.method === "POST" ? await readJson(req) : undefined;
-      return session.transport.handleRequest(req, res, body);
+      return session.transport.handleRequest(withCaller(req, caller), res, body);
     }
 
     const body = req.method === "POST" ? await readJson(req) : undefined;
     if (!isInitialize(body)) return send(res, 400, "no session; send initialize first");
-    if (sessions.size >= MAX_SESSIONS) return send(res, 503, "too many active sessions; try again later");
+    if (sessions.size >= maxSessions) return send(res, 503, "too many active sessions; try again later");
     const transport = await openSession(caller);
-    await transport.handleRequest(req, res, body);
+    await transport.handleRequest(withCaller(req, caller), res, body);
   };
 
   const http = createServer((req, res) => {
@@ -135,11 +155,11 @@ export function startHttpServer(makeServer: () => Server, tokens: readonly Token
   });
 
   const sweeper = setInterval(() => {
-    const cutoff = Date.now() - SESSION_IDLE_MS;
+    const cutoff = Date.now() - idleMs;
     for (const session of [...sessions.values()]) {
       if (session.lastSeen < cutoff) void session.transport.close();
     }
-  }, SWEEP_INTERVAL_MS);
+  }, sweepMs);
   sweeper.unref();
   http.on("close", () => clearInterval(sweeper));
 

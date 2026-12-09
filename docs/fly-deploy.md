@@ -21,6 +21,16 @@ over the internet with a bearer token. For the person *connecting*, see
   A session belongs to the token that opened it, and idle sessions expire after 30 minutes.
   Logs show the token *name* when a session opens (never the token).
 
+## Built-in protections in HTTP mode
+
+- Remote callers are **refused `show_secrets`** (FileVault keys, firmware/recovery-lock
+  passwords, Activation Lock bypass codes, admin passwords), even if your SimpleMDM key
+  could return them. Also make sure the SimpleMDM key lacks the *Device Secrets* permission.
+- `fly.toml` sets `SIMPLEMDM_TOOL_DENYLIST` to hide the report tools that write files to the
+  container's temporary disk, where remote clients cannot fetch them.
+- Every tool call is logged as `[http] tool call: <tool> by "<token name>"` (no arguments,
+  no tokens). View with `fly logs -a <your-app>`.
+
 ## Prerequisites
 
 - A Fly.io account (`fly auth signup` or https://fly.io/app/sign-up). Fly may ask for a

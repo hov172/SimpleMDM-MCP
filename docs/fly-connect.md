@@ -82,8 +82,33 @@ claude mcp add --transport http simplemdm-fly https://<app>.fly.dev/mcp \
 
 ### Claude Desktop
 
-Claude Desktop only runs local (stdio) servers from its config file, so use the
-`mcp-remote` bridge:
+**Recommended: add it as a custom connector (no config file, no Node.js).** Claude Desktop
+supports a static bearer token through the connector's "API key" sign-in method.
+
+1. Open **Settings** (Ctrl+Comma on Windows, or the Claude menu > Settings on macOS) and
+   go to **Connectors**.
+2. Click **Add** > **Add custom connector**.
+3. Enter the URL `https://<app>.fly.dev/mcp` and click **Continue**.
+4. Under **Sign-in method** choose **API key**. Paste your `<TOKEN>`, and set **Send as** to
+   **Authorization: Bearer** (it adds the word `Bearer` for you, so paste only the token).
+5. Save, then start a new chat and ask "How many devices are enrolled in SimpleMDM?"
+
+Things to know:
+
+- Remote connectors are brokered by Anthropic's cloud, so the server must be reachable from
+  the public internet over HTTPS on port 443. The Fly URL satisfies both. Your questions and
+  the tool results pass through Anthropic as in any chat.
+- Plans: custom connectors are available on Free (one connector), Pro, Max, Team and
+  Enterprise. On Team/Enterprise an Owner adds the connector under *Organization settings >
+  Connectors*, and everyone then shares that one token, so they all appear in the server logs as
+  one name. Prefer one connector per person when you need to tell people apart.
+- Menu names can change between releases; if you don't see them, search Anthropic's
+  "custom connectors" help article.
+
+**Fallback: the `mcp-remote` bridge** (older Claude Desktop versions, or if you prefer a
+local config). Requires Node.js (https://nodejs.org). Keep the token in an environment
+variable, because spaces inside `args` are mangled when Claude Desktop on Windows launches
+`npx`:
 
 ```json
 {
@@ -93,43 +118,66 @@ Claude Desktop only runs local (stdio) servers from its config file, so use the
       "args": [
         "-y", "mcp-remote",
         "https://<app>.fly.dev/mcp",
-        "--header", "Authorization: Bearer <TOKEN>"
-      ]
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": { "AUTH_HEADER": "Bearer <TOKEN>" }
     }
   }
 }
 ```
 
-Config file location:
+Note there is no space after `Authorization:` in the arg; the space lives inside the env value.
 
-| OS | Path |
+| OS | Config file |
 |---|---|
 | macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
-| Linux | No official Claude Desktop build. Use Claude Code, the MCP Inspector, or another client that supports remote MCP. |
+| Linux | No official Claude Desktop build. Use Claude Code, Codex, or another client. |
 
-On **Windows**, `npx` is a script that Claude Desktop often can't launch directly. If the
-server fails to start, wrap it in `cmd`:
+Open it from the app with **Settings > Developer > Edit Config**, then fully quit and
+restart Claude Desktop. If `npx` fails to start on Windows, wrap it:
+`"command": "cmd", "args": ["/c", "npx", "-y", "mcp-remote", ...]`.
 
-```json
-{
-  "mcpServers": {
-    "simplemdm-fly": {
-      "command": "cmd",
-      "args": [
-        "/c", "npx", "-y", "mcp-remote",
-        "https://<app>.fly.dev/mcp",
-        "--header", "Authorization: Bearer <TOKEN>"
-      ]
-    }
-  }
-}
-```
+### Codex (CLI, IDE extension, desktop app)
 
-Restart Claude Desktop afterwards (quit from the tray icon, not just close the window).
-Requires Node.js (https://nodejs.org). Some versions mishandle spaces in
-`--header`; if it fails, put the token in an env var instead:
-`"env": { "AUTH_HEADER": "Bearer <TOKEN>" }` and use `"--header", "Authorization:${AUTH_HEADER}"`.
+Codex reads the token from an **environment variable**, so it is never written to its
+config file. The CLI, IDE extension and desktop app share `~/.codex/config.toml`.
+
+1. Set the variable where Codex is launched.
+
+   macOS / Linux (add to `~/.zshrc` or `~/.bashrc` to keep it):
+
+   ```bash
+   export SIMPLEMDM_FLY_TOKEN="<TOKEN>"
+   ```
+
+   Windows (PowerShell; the second line makes it permanent for *new* terminals):
+
+   ```powershell
+   $env:SIMPLEMDM_FLY_TOKEN = "<TOKEN>"
+   setx SIMPLEMDM_FLY_TOKEN "<TOKEN>"
+   ```
+
+2. Add the server:
+
+   ```bash
+   codex mcp add simplemdm-fly --url https://<app>.fly.dev/mcp --bearer-token-env-var SIMPLEMDM_FLY_TOKEN
+   ```
+
+   This writes the following to `~/.codex/config.toml` (you can also paste it by hand):
+
+   ```toml
+   [mcp_servers.simplemdm-fly]
+   url = "https://<app>.fly.dev/mcp"
+   bearer_token_env_var = "SIMPLEMDM_FLY_TOKEN"
+   ```
+
+3. Check it: `codex mcp list` should show `simplemdm-fly` with auth "Bearer token". Inside
+   Codex, type `/mcp` to see its tools, then ask "How many devices are enrolled in SimpleMDM?"
+
+If you start the Codex desktop app from the Dock or Start menu, it may not see variables set in
+a shell profile. Launch it from a terminal that has the variable, or set it system-wide.
+To remove: `codex mcp remove simplemdm-fly`.
 
 ### Any other client that supports remote (Streamable HTTP) MCP
 
