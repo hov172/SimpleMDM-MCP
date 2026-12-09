@@ -7,10 +7,11 @@
 // It manages per-person MCP tokens through the same registry file as scripts/fly-users.sh
 // (reports/fly-users.txt) and applies them to Fly with `fly secrets import` over stdin.
 // It also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
-// Fly secrets, which override fly.toml). It never touches the SimpleMDM API key.
+// Fly secrets, which override fly.toml) and can REPLACE the SimpleMDM API key. The key is
+// write-only: validated against SimpleMDM, sent to Fly over stdin, never stored or readable.
 // Exits after 30 minutes idle.
 //
-// Optional: FLY_BIN, FLY_USERS_FILE, ADMIN_UI_PORT, ADMIN_UI_IDLE_MINUTES.
+// Optional: FLY_BIN, FLY_USERS_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT, ADMIN_UI_IDLE_MINUTES.
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -25,6 +26,10 @@ const MAX_TOOL_PATTERNS = 300;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
+const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const KEY_VAR = "SIMPLEMDM_API_KEY";
+const DEFAULT_API_URL = "https://a.simplemdm.com/api/v1";
+const KEY_CHECK_TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 4096;
 const LOG_LINES = 200;
 const ANSI_CODES = /\u001b\[[0-9;]*[A-Za-z]/g;
@@ -117,7 +122,7 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", key, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   let queue = Promise.resolve();
   const serialized = task => {
     const next = queue.then(task, task);
@@ -225,6 +230,24 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       return { status: 200, body: currentTools() };
     });
 
+  // Write-only: the key is checked, sent to Fly over stdin, and forgotten. It is never stored,
+  // logged, echoed, or readable through any endpoint.
+  const replaceKey = candidate =>
+    serialized(async () => {
+      if (typeof candidate !== "string" || !KEY_PATTERN.test(candidate)) return { status: 400, body: { error: "That does not look like a SimpleMDM API key." } };
+      let status;
+      try {
+        const basic = Buffer.from(`${candidate}:`).toString("base64");
+        status = (await fetch(`${apiUrl}/account`, { headers: { authorization: `Basic ${basic}` }, signal: AbortSignal.timeout(KEY_CHECK_TIMEOUT_MS) })).status;
+      } catch {
+        return { status: 502, body: { error: "Could not reach SimpleMDM to check the key. Nothing was changed." } };
+      }
+      if (status === 401) return { status: 400, body: { error: "SimpleMDM rejected this key. Nothing was changed." } };
+      if (status !== 200) return { status: 502, body: { error: `SimpleMDM answered HTTP ${status}. Nothing was changed.` } };
+      if (!(await runFly(flyBin, ["secrets", "import", "-a", app], `${KEY_VAR}="${candidate}"\n`)).ok) return { status: 502, body: { error: "Fly rejected the update; the old key is still in place." } };
+      return { status: 200, body: { replaced: true, at: new Date().toISOString() } };
+    });
+
   async function api(req, url) {
     const path = url.pathname;
     if (req.method === "GET" && path === "/api/status") return { status: 200, body: { app, users: readRegistry(registry).map(e => e.name) } };
@@ -234,6 +257,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       if (!result.ok) return { status: 502, body: { error: "Could not read logs from Fly." } };
       return { status: 200, body: { lines: result.out.replace(ANSI_CODES, "").split("\n").filter(Boolean).slice(-LOG_LINES) } };
     }
+    if (path === "/api/key" && req.method === "PUT") return replaceKey((await readBody(req)).key);
     if (path === "/api/tools") {
       if (req.method === "GET") return { status: 200, body: currentTools() };
       if (req.method === "PUT") return saveTools(await readBody(req));
@@ -321,6 +345,7 @@ async function main() {
     registry: resolve(process.env.FLY_USERS_FILE ?? join("reports", "fly-users.txt")),
     toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
     flyToml: resolve("fly.toml"),
+    apiUrl: process.env.SIMPLEMDM_API_URL ?? DEFAULT_API_URL,
     key,
     idleMs,
     onIdle: async () => {

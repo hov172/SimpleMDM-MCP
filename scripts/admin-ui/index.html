@@ -97,6 +97,19 @@
       </form>
     </section>
 
+    <section class="card" aria-labelledby="key-h">
+      <div class="card-head">
+        <h3 id="key-h">SimpleMDM API key</h3>
+        <span id="key-status" class="chip">Write-only</span>
+      </div>
+      <p class="hint">Replace the key your server uses to reach SimpleMDM, for example after rotating it. The key is checked with SimpleMDM first, sent straight to Fly, and never saved or shown here. Use a <strong>read-only</strong> key.</p>
+      <form id="key-form" class="inline-form key-form" autocomplete="off">
+        <label class="sr-only" for="new-key">New SimpleMDM API key</label>
+        <input id="new-key" name="key" type="password" autocomplete="new-password" spellcheck="false" minlength="16" maxlength="128" placeholder="Paste the new key" required>
+        <button type="submit" class="btn btn-primary">Replace key</button>
+      </form>
+    </section>
+
     <section class="card" aria-labelledby="logs-h">
       <div class="card-head">
         <h3 id="logs-h">Recent logs</h3>
@@ -105,7 +118,7 @@
       <div id="logs" class="terminal" role="log" aria-live="polite" tabindex="0"></div>
     </section>
 
-    <footer class="foot">Local console. It runs only on this computer and never handles your SimpleMDM API key.</footer>
+    <footer class="foot">Local console. It runs only on this computer. Your SimpleMDM API key can be replaced here but is never stored or shown.</footer>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

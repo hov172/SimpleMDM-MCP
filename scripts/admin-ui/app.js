@@ -206,6 +206,18 @@
       toast("Reset to the fly.toml defaults.");
     }),
   );
+  $("key-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      const input = $("new-key");
+      const candidate = input.value.trim();
+      input.value = ""; // clear immediately; the key is not kept in the page
+      if (!(await askConfirm("Replace the SimpleMDM API key?", "The key is checked with SimpleMDM, then applied to Fly. The app restarts and live sessions end.", "Replace key"))) return;
+      await api("PUT", "/api/key", { key: candidate });
+      $("key-status").textContent = "Replaced just now";
+      toast("API key replaced. The app is restarting.");
+    });
+  });
   $("allow-list").addEventListener("input", updateCounts);
   $("deny-list").addEventListener("input", updateCounts);
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));

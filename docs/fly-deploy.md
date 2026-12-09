@@ -268,7 +268,9 @@ bar); it refuses requests with an unexpected `Host` or `Origin` header; the page
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
 rejects a change, nothing is saved; and it exits after 30 minutes idle
 (`ADMIN_UI_IDLE_MINUTES`). Anyone who has the printed URL can manage tokens while it runs, so do
-not share it. It never reads or changes your SimpleMDM API key.
+not share it. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
+checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
+shown, and the page has no way to display the current key.
 
 **Tool access.** The page pre-fills the allow and deny lists from `fly.toml`. Saving stores your
 lists in `reports/fly-tool-lists.json` (gitignored) and applies them to Fly as the secrets
