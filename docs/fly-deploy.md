@@ -386,7 +386,7 @@ a per-person token). Full per-client steps, including Windows and Linux, are in
 | Client | Short version |
 |---|---|
 | **Claude Code** | `claude mcp add --scope user --transport http simplemdm-fly <URL> --header "Authorization: Bearer <TOKEN>"` |
-| **Claude Desktop** | Settings > Connectors > Add custom connector; sign-in method **API key**, send as **Authorization: Bearer** |
+| **Claude Desktop** | Customize > Connectors > + Add > Add custom connector; sign-in method **API key**, send as **Authorization: Bearer** |
 | **Codex** | `export SIMPLEMDM_FLY_TOKEN=<TOKEN>` then `codex mcp add simplemdm-fly --url <URL> --bearer-token-env-var SIMPLEMDM_FLY_TOKEN` |
 | **Anything else** | Streamable HTTP, header `Authorization: Bearer <TOKEN>`; stdio-only clients use `npx mcp-remote` |
 
