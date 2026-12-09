@@ -8,7 +8,7 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 - **Remote HTTP mode** (`MCP_TRANSPORT=http`) — Streamable HTTP on `PORT` with bearer-token auth (`MCP_HTTP_TOKEN` shared, or `MCP_HTTP_TOKENS` per person). One independent MCP session per client (25 max, 30-minute idle expiry), each bound to the token that opened it; `/healthz` is unauthenticated. `fly.toml`, `scripts/fly-users.sh` (per-person token management) and Fly.io deploy/connect guides.
-- `scripts/admin-ui.mjs` — local-only browser page (127.0.0.1, per-launch key, Host/Origin checks, strict CSP, idle exit) to create and revoke per-person tokens, edit the tool allow and deny lists (applied as Fly secrets) and view logs; shares the registry file with `fly-users.sh`.
+- `scripts/admin-ui.mjs` — local-only browser page (127.0.0.1, per-launch key, Host/Origin checks, strict CSP, idle exit) to create and revoke per-person tokens, edit the tool allow and deny lists (applied as Fly secrets), replace the SimpleMDM API key (write-only: validated, sent over stdin, never stored or shown) and view logs; shares the registry file with `fly-users.sh`.
 - `scripts/fly-setup.sh` / `fly-setup.ps1` — one-command Fly.io setup (validates the key, creates the app, sets secrets via stdin, deploys, verifies, prints client setup); `scripts/fly-users.ps1` for Windows; `examples/fly-deploy.workflow.yml` for GitHub Actions deploys; tests run the scripts against stand-ins.
 - `SIMPLEMDM_TOOL_DENYLIST` — hide tools by name or glob, applied after the allowlist.
 - Tool calls from remote callers are logged by token name (never arguments or tokens).

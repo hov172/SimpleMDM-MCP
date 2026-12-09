@@ -98,6 +98,7 @@ textarea { font-family: var(--mono); font-size: .82rem; line-height: 1.6; resize
 .btn-danger-ghost { color: var(--danger); background: transparent; }
 .btn-danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger); }
 
+.key-form { margin-top: 1rem; }
 .people { list-style: none; margin: 1rem 0 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .people:empty { display: none; }
 .people li { display: flex; align-items: center; gap: .75rem; padding: .65rem .85rem; background: var(--surface); }

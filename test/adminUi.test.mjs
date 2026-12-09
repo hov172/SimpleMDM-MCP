@@ -2,7 +2,7 @@
 // requests against the server on 127.0.0.1; nothing touches Fly or the network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { request } from "node:http";
+import { createServer as createHttpServer, request } from "node:http";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -297,4 +297,92 @@ test("logs: terminal color codes from fly are stripped", async () => {
     const lines = (await call("GET", "/api/logs")).json().lines;
     assert.deepEqual(lines, ["2026-12-09 app info hello"]);
   } finally { delete process.env.FAKE_ANSI; await admin.close(); }
+});
+
+const GOOD_KEY = "A1b2C3d4".repeat(8); // 64 chars, the shape of a real key; synthetic value
+
+async function stubSimpleMdm() {
+  const hits = [];
+  const server = createHttpServer((req, res) => {
+    const given = Buffer.from((req.headers.authorization ?? "").replace("Basic ", ""), "base64").toString();
+    hits.push(req.url);
+    res.writeHead(req.url === "/api/v1/account" && given === `${GOOD_KEY}:` ? 200 : 401).end("{}");
+  });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}/api/v1`, hits, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+test("key: a valid key is checked against SimpleMDM, applied over stdin, and never echoed or stored", async () => {
+  const stub = await stubSimpleMdm();
+  const { admin, call, sb } = await start({ apiUrl: stub.url });
+  try {
+    const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json().replaced, true);
+    assert.ok(!res.text.includes(GOOD_KEY), "response never contains the key");
+    assert.deepEqual(stub.hits, ["/api/v1/account"]);
+    assert.match(sb.secrets(), new RegExp(`SIMPLEMDM_API_KEY="${GOOD_KEY}"`));
+    assert.ok(!sb.calls().includes(GOOD_KEY), "key is not on any command line");
+    assert.match(sb.calls(), /secrets import -a test-app/);
+    assert.ok(!existsSync(sb.registry) || !readFileSync(sb.registry, "utf8").includes(GOOD_KEY));
+    assert.ok(!existsSync(sb.toolLists), "nothing was saved to disk by the page");
+  } finally { await admin.close(); stub.close(); }
+});
+
+test("key: SimpleMDM rejecting the key stops before Fly is touched", async () => {
+  const stub = await stubSimpleMdm();
+  const { admin, call, sb } = await start({ apiUrl: stub.url });
+  try {
+    const wrong = "Z9y8X7w6".repeat(8);
+    const res = await call("PUT", "/api/key", { body: { key: wrong } });
+    assert.equal(res.status, 400);
+    assert.match(res.json().error, /rejected/i);
+    assert.ok(!res.text.includes(wrong));
+    assert.ok(!sb.calls().includes("secrets"), "fly was not called");
+  } finally { await admin.close(); stub.close(); }
+});
+
+test("key: malformed keys are refused without calling SimpleMDM", async () => {
+  const stub = await stubSimpleMdm();
+  const { admin, call } = await start({ apiUrl: stub.url });
+  try {
+    for (const bad of ["", "short", 'has"quote' + "x".repeat(20), "new\nline" + "x".repeat(20), "x".repeat(129), 42, null]) {
+      assert.equal((await call("PUT", "/api/key", { body: { key: bad } })).status, 400, `rejects ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await call("PUT", "/api/key", { body: {} })).status, 400);
+    assert.deepEqual(stub.hits, []);
+  } finally { await admin.close(); stub.close(); }
+});
+
+test("key: an unreachable SimpleMDM is reported without changing Fly", async () => {
+  const { admin, call, sb } = await start({ apiUrl: "http://127.0.0.1:1/api/v1" });
+  try {
+    const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 502);
+    assert.ok(!res.text.includes(GOOD_KEY));
+    assert.ok(!sb.calls().includes("secrets"));
+  } finally { await admin.close(); }
+});
+
+test("key: a Fly failure is reported and the key is not echoed", async () => {
+  const stub = await stubSimpleMdm();
+  const { admin, call } = await start({ apiUrl: stub.url });
+  try {
+    process.env.FAKE_FAIL = "1";
+    const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 502);
+    assert.ok(!res.text.includes(GOOD_KEY));
+  } finally { await admin.close(); stub.close(); }
+});
+
+test("key: write-only, and guarded like every other change", async () => {
+  const stub = await stubSimpleMdm();
+  const { admin, call } = await start({ apiUrl: stub.url });
+  try {
+    assert.equal((await call("GET", "/api/key")).status, 404, "there is no way to read the key back");
+    assert.equal((await call("PUT", "/api/key", { body: { key: GOOD_KEY }, key: "" })).status, 401);
+    assert.equal((await call("PUT", "/api/key", { body: { key: GOOD_KEY }, headers: { origin: "https://evil.example.com" } })).status, 403);
+    assert.equal((await call("PUT", "/api/key", { body: { key: GOOD_KEY }, json: false })).status, 415);
+    assert.deepEqual(stub.hits, []);
+  } finally { await admin.close(); stub.close(); }
 });
