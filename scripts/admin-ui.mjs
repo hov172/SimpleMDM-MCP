@@ -137,7 +137,7 @@ export function usersFileProblem(path) {
 
 function validateUsersPath(value) {
   if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH_LENGTH || value.includes("\0")) return "Enter a full path to a .txt file.";
-  if (!isAbsolute(value)) return "Use a full path that starts with /.";
+  if (!isAbsolute(value)) return `Use a full path (it starts with ${process.platform === "win32" ? "a drive letter such as C:\\" : "/"}).`;
   if (!value.toLowerCase().endsWith(".txt")) return "The file name must end in .txt.";
   return usersFileProblem(resolve(value));
 }
