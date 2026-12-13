@@ -168,7 +168,7 @@ test("fly-setup.ps1: refuses a bad SimpleMDM key", { skip: !HAS_PWSH || !POSIX }
 });
 
 function userEnv(sb) {
-  return { FAKE_DIR: sb.dir, FLY_BIN: sb.fly, FLY_APP: "test-app", FLY_USERS_FILE: join(sb.dir, "users.txt") };
+  return { FAKE_DIR: sb.dir, FLY_BIN: sb.fly, FLY_APP: "test-app", FLY_USERS_FILE: join(sb.dir, "users.txt"), FLY_USERS_LEGACY: "1" };
 }
 
 async function exerciseUsers(sb, cmd, scriptArgs) {
@@ -200,6 +200,18 @@ test("fly-users.sh: add, list, remove, and secrets stay off the command line", {
 test("fly-users.ps1: add, list, remove on PowerShell", { skip: !HAS_PWSH || !POSIX }, async () => {
   const sb = sandbox();
   await exerciseUsers(sb, "pwsh", ["-NoProfile", "-File", join(REPO, "scripts/fly-users.ps1")]);
+});
+
+test("fly-users.sh refuses to add or remove anyone unless FLY_USERS_LEGACY=1 (the server ignores MCP_HTTP_TOKENS after its first start)", { skip: !POSIX }, async () => {
+  const sb = sandbox();
+  const env = { ...userEnv(sb), FLY_USERS_LEGACY: "" };
+  for (const args of [["add", "alice"], ["remove", "alice"], ["apply"]]) {
+    const r = await run("bash", [join(REPO, "scripts/fly-users.sh"), ...args], { cwd: sb.work, env });
+    assert.notEqual(r.code, 0, `${args[0]} must be refused`);
+    assert.match(r.out, /Refusing/);
+  }
+  assert.equal(readIfExists(sb.callsFile), "", "nothing was sent to fly");
+  assert.equal((await run("bash", [join(REPO, "scripts/fly-users.sh"), "list"], { cwd: sb.work, env })).code, 0, "list still works");
 });
 
 test("example workflow references the documented secret and variable", () => {

@@ -65,7 +65,8 @@ switch the connector on. Then ask:
 | What you see | Cause | Fix |
 |---|---|---|
 | "Couldn't reach ... MCP" and a reference starting `ofid_` | Almost always a **wrong token**. The server is reachable, but it rejected the token. | Remove the connector and add it again with the right token (step 4). There is no edit option, only remove. |
-| It works after a retry | The Fly machine was asleep. The first request after idle takes 4-5 seconds to wake it. | Retry. Nothing to fix. |
+| It works after a retry | The Fly machine was asleep. The first request after idle takes several seconds to wake it. | Retry. Nothing to fix. |
+| "too many open sessions for this token" (429) | One token may hold 8 open sessions; each client window or reconnect is one. | Close unused clients and wait up to about 35 minutes for stale ones to expire, or ask the owner to re-create your account. |
 | No **API key** option | An older Claude Desktop. | Update Desktop, or use the `mcp-remote` fallback in [`fly-connect.md`](fly-connect.md). |
 | Cannot add a second connector | The Free plan allows one custom connector. | Remove the other one, or use a paid plan. |
 
@@ -73,7 +74,7 @@ The server operator can confirm it from the Fly logs: a rejected token logs
 `MCP auth failed ... on POST /mcp`, and a good one logs `MCP session opened by "<your name>"`.
 
 Do not confuse this with the **Local MCP servers** list (Settings > Developer). A local
-`simplemdm` entry there that says "Failed" is the Docker version and has nothing to do with
+`simplemdm` (or older `simplemdm`) entry there that says "Failed" is the Docker version and has nothing to do with
 this connector.
 
 ## Retaking the screenshots

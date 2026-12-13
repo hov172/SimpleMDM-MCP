@@ -22,10 +22,12 @@ ROOT="$(cd "$HERE/.." && pwd)"
 # Generate the HTML style header from the unified TS theme engine.
 STYLE="$(mktemp /tmp/audit-head-XXXXXX.html)"
 trap 'rm -f "$STYLE"' EXIT
-node --input-type=module <<JS >"$STYLE"
-import { headHtml } from '$ROOT/dist/reports/engine/theme.js';
+# $ROOT goes in as an argument, not into the script text, so a path containing a quote cannot break it.
+node --input-type=module -e "
+import { pathToFileURL } from 'node:url';
+const { headHtml } = await import(pathToFileURL(process.argv[1] + '/dist/reports/engine/theme.js').href);
 process.stdout.write(headHtml('a3-landscape', 'SOFA Fleet Security Audit'));
-JS
+" "$ROOT" >"$STYLE"
 [ -s "$STYLE" ] || { echo "Failed to generate stylesheet from dist/reports/engine/theme.js" >&2; exit 1; }
 
 # Resolve the audit directory (argument, else newest reports/audit-*/).
@@ -42,7 +44,7 @@ MD="$DIR/full-audit.md"
 command -v pandoc >/dev/null 2>&1 || { echo "pandoc not found. Install it (e.g. 'brew install pandoc')." >&2; exit 1; }
 
 # Markdown -> styled HTML.
-pandoc "$MD" -s -H "$STYLE" -o "$DIR/full-audit.html"
+pandoc -f markdown-raw_html "$MD" -s -H "$STYLE" -o "$DIR/full-audit.html"
 
 # HTML -> PDF: prefer WeasyPrint (real @page footer page numbers), else headless Chrome.
 WEASY="$(command -v weasyprint 2>/dev/null || true)"

@@ -38,3 +38,7 @@ Designs/
 
 # Python bytecode cache from scripts/*.py
 __pycache__/
+
+# The server's people list (token hashes) if it is ever kept outside reports/
+.accounts.json*
+fly-*token.txt

@@ -42,7 +42,7 @@ export function loadEnvKey(): string | null {
   if (process.env.SIMPLEMDM_API_KEY) return process.env.SIMPLEMDM_API_KEY;
   if (existsSync(".env")) {
     const m = readFileSync(".env", "utf8").match(/^\s*SIMPLEMDM_API_KEY\s*=\s*(.+)\s*$/m);
-    if (m) return m[1].trim();
+    if (m) return m[1].trim().replace(/^(["'])(.*)\1$/, "$2");
   }
   return null;
 }

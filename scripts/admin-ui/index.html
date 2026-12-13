@@ -31,7 +31,7 @@
   <main class="page">
     <div class="intro">
       <h2>Access control</h2>
-      <p>Manage who can reach your MCP server and which tools they can use. Changes apply to your Fly app and restart it, which ends live sessions.</p>
+      <p id="lede">Manage who can reach your MCP server and which tools they can use. Changes apply to your Fly app and restart it, which ends live sessions.</p>
     </div>
 
     <div class="grid">
@@ -55,7 +55,7 @@
         </div>
         <div id="reveal-empty" class="empty">
           <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.3-1.3A4 4 0 0 1 15 7Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-          <p>Create a token or choose <strong>Show</strong> on a person to see how they connect.</p>
+          <p id="reveal-hint">Create a token or choose <strong>Show</strong> on a person to see how they connect.</p>
         </div>
         <div id="reveal" hidden>
           <p class="hint">Send this through a password manager, never chat or email.</p>
@@ -83,6 +83,18 @@
         </div>
       </section>
     </div>
+
+    <section class="card" id="backup-card" aria-labelledby="backup-h" hidden>
+      <div class="card-head">
+        <h3 id="backup-h">Export and import people</h3>
+      </div>
+      <p class="hint">Export saves a signed copy of the people list: names and token fingerprints, never the tokens themselves. Import adds people from a copy made by a server with the same admin token. Anyone already on the server is left alone, and a file that was edited is refused. Keep exports private, like a password file. An old export brings back anyone revoked since, so import only a recent one.</p>
+      <div class="actions">
+        <button id="export-accounts" type="button" class="btn">Export people…</button>
+        <button id="import-accounts" type="button" class="btn">Import people…</button>
+        <input id="import-file" type="file" accept="application/json,.json" hidden />
+      </div>
+    </section>
 
     <section class="card" aria-labelledby="file-h">
       <div class="card-head">

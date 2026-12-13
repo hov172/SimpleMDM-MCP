@@ -1,6 +1,7 @@
+import type { AccountStore } from "./accountStore.js";
 import { resolveDownload, sendDownload } from "./reportFiles.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
@@ -8,6 +9,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 const MIN_TOKEN_LENGTH = 32;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_SESSIONS = 25;
+const MAX_SESSIONS_PER_OWNER = 8; // one token must not be able to fill every slot and lock everyone else out
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
@@ -16,8 +18,17 @@ const AUTH_LOG_WINDOW_MS = 10_000;
 const RATE_WINDOW_MS = 60_000;
 const GLOBAL_FAIL_FACTOR = 10;
 const MAX_TRACKED_KEYS = 5_000;
+const MAX_LOGGED_AGENT = 80;
 export const DEFAULT_RATE_LIMIT_PER_MIN = 120;
 export const DEFAULT_AUTH_FAIL_PER_MIN = 10;
+
+/**
+ * The only settings the admin page may read back. None is a secret: tool lists, request limits and
+ * report retention. Keys, tokens and logins are never in this list.
+ */
+const REPORTED_SETTINGS = ["SIMPLEMDM_TOOL_ALLOWLIST", "SIMPLEMDM_TOOL_DENYLIST", "MCP_HTTP_RATE_LIMIT", "MCP_HTTP_AUTH_FAIL_LIMIT", "MCP_REPORTS_MAX_AGE_DAYS", "MCP_REPORTS_KEEP_LATEST"] as const;
+const liveSettings = (): Record<string, string | null> =>
+  Object.fromEntries(REPORTED_SETTINGS.map(name => [name, process.env[name] ?? null]));
 
 /** An error that maps to a specific HTTP status instead of a generic 500. */
 class HttpError extends Error {
@@ -35,15 +46,19 @@ export interface TokenEntry {
  * Build the token list from MCP_HTTP_TOKEN (one shared token, named "default") and
  * MCP_HTTP_TOKENS (comma-separated `name:token` pairs, one per person).
  */
-export function parseTokens(single: string | undefined, multi: string | undefined): TokenEntry[] {
+export function parseTokens(single: string | undefined, multi: string | undefined, allowEmpty = false): TokenEntry[] {
   const entries: TokenEntry[] = [];
   if (single) entries.push({ name: DEFAULT_NAME, token: single });
   for (const raw of (multi ?? "").split(",").map(s => s.trim()).filter(Boolean)) {
     const cut = raw.indexOf(":");
     if (cut < 0) throw new Error("MCP_HTTP_TOKENS entries must look like name:token.");
-    entries.push({ name: raw.slice(0, cut), token: raw.slice(cut + 1) });
+    const name = raw.slice(0, cut);
+    // The shared token is MCP_HTTP_TOKEN. A person called "default" in this list would be kept as a shared token
+    // that no revoke can reach, and would skip the account-file guard on start.
+    if (name === DEFAULT_NAME) throw new Error(`"${DEFAULT_NAME}" is reserved for MCP_HTTP_TOKEN. Rename that entry in MCP_HTTP_TOKENS.`);
+    entries.push({ name, token: raw.slice(cut + 1) });
   }
-  if (entries.length === 0) throw new Error("Set MCP_HTTP_TOKEN or MCP_HTTP_TOKENS to enable HTTP mode.");
+  if (entries.length === 0 && !allowEmpty) throw new Error("Set MCP_HTTP_TOKEN or MCP_HTTP_TOKENS to enable HTTP mode.");
   const names = new Set<string>();
   for (const { name, token } of entries) {
     if (!NAME_PATTERN.test(name)) throw new Error(`Invalid token name "${name}" (use letters, digits, - and _; max 32).`);
@@ -58,11 +73,11 @@ export function parseTokens(single: string | undefined, multi: string | undefine
 export function authenticate(header: string | undefined, entries: readonly TokenEntry[]): string | undefined {
   const match = /^Bearer (.+)$/.exec(header ?? "");
   if (!match) return undefined;
-  const given = Buffer.from(match[1]);
+  // Compare fixed-length digests so the token length never decides whether the constant-time compare runs.
+  const given = createHash("sha256").update(match[1]).digest();
   let found: string | undefined;
   for (const { name, token } of entries) {
-    const want = Buffer.from(token);
-    if (given.length === want.length && timingSafeEqual(given, want)) found = name;
+    if (timingSafeEqual(given, createHash("sha256").update(token).digest())) found = name;
   }
   return found;
 }
@@ -71,6 +86,7 @@ interface Session {
   readonly owner: string;
   readonly transport: StreamableHTTPServerTransport;
   lastSeen: number;
+  inflight: number; // requests being answered right now (a long tool call or an open stream must not be swept)
 }
 
 function send(res: ServerResponse, status: number, body: string): void {
@@ -108,6 +124,10 @@ function isInitialize(body: unknown): boolean {
  * Sessions are tied to the token that created them and expire after 30 idle minutes.
  */
 export interface HttpLimits {
+  /** Server-side accounts (hashed tokens), managed through /admin/accounts. */
+  accounts?: AccountStore;
+  /** Bearer token allowed to manage accounts. Without it the admin endpoints answer 404. */
+  adminToken?: string;
   readonly maxSessions?: number;
   readonly idleMs?: number;
   readonly sweepMs?: number;
@@ -153,11 +173,28 @@ export function startHttpServer(
   port: number,
   limits: HttpLimits = {},
 ): HttpServer {
-  if (tokens.length === 0) throw new Error("At least one token is required.");
+  const { accounts, adminToken } = limits;
+  if (adminToken !== undefined && adminToken.length < MIN_TOKEN_LENGTH) throw new Error(`The admin token must be at least ${MIN_TOKEN_LENGTH} characters.`);
+  if (tokens.length === 0 && !accounts && !adminToken) throw new Error("At least one token is required.");
   const maxSessions = limits.maxSessions ?? MAX_SESSIONS;
   const idleMs = limits.idleMs ?? SESSION_IDLE_MS;
   const sweepMs = limits.sweepMs ?? SWEEP_INTERVAL_MS;
   const sessions = new Map<string, Session>();
+  let pendingOpens = 0;
+  const pendingByOwner = new Map<string, number>();
+  /** Holds one slot, globally and for the owner, from the check until the session is registered (or the open fails). Releasing twice is harmless. */
+  const reserveOpen = (owner: string): (() => void) => {
+    pendingOpens++;
+    pendingByOwner.set(owner, (pendingByOwner.get(owner) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      pendingOpens--;
+      const left = (pendingByOwner.get(owner) ?? 1) - 1;
+      if (left > 0) pendingByOwner.set(owner, left); else pendingByOwner.delete(owner);
+    };
+  };
   const rate = new WindowCounter(limits.rateLimitPerMin ?? DEFAULT_RATE_LIMIT_PER_MIN);
   const failedPerSource = limits.authFailPerMin ?? DEFAULT_AUTH_FAIL_PER_MIN;
   const failedAuth = new WindowCounter(failedPerSource);
@@ -178,13 +215,13 @@ export function startHttpServer(
   // Throttled so a probe cannot flood the logs. Never logs the attempted token. The client address
   // is Fly's Fly-Client-IP header; whether a client can spoof it is not documented, so treat it as
   // a hint, not proof.
-  const noteAuthFailure = (req: IncomingMessage): void => {
+  const noteAuthFailure = (req: IncomingMessage, area = "/mcp"): void => {
     authFailures++;
     const now = Date.now();
     if (now - lastAuthReport < AUTH_LOG_WINDOW_MS) return;
     const hint = String(req.headers["fly-client-ip"] ?? "");
     const from = /^[0-9a-f:.]{3,45}$/i.test(hint) ? ` from ${hint}` : "";
-    console.error(`MCP auth failed${from} on ${req.method} /mcp (${authFailures} since last report)`);
+    console.error(`MCP auth failed${from} on ${req.method} ${area} (${authFailures} since last report)`);
     authFailures = 0;
     lastAuthReport = now;
   };
@@ -200,12 +237,90 @@ export function startHttpServer(
     return wait ? tooMany(res, wait) : send(res, 403, "invalid or expired link");
   };
 
-  const openSession = async (owner: string): Promise<StreamableHTTPServerTransport> => {
+  const isAdmin = (header: string | undefined): boolean => {
+    const given = /^Bearer (.+)$/.exec(header ?? "")?.[1];
+    return Boolean(adminToken && given && authenticate(header, [{ name: "admin", token: adminToken }]));
+  };
+
+  // Account management. Tokens are shown once, when created; only hashes are kept.
+  const serveAdmin = async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
+    if (!accounts || !adminToken) return send(res, 404, "not found");
+    if (!isAdmin(req.headers.authorization)) {
+      noteAuthFailure(req, "/admin");
+      const wait = Math.max(failedAuth.hit(sourceOf(req)), failedAuthAll.hit("all"));
+      return wait ? tooMany(res, wait) : send(res, 401, "unauthorized");
+    }
+    const json = (status: number, body: unknown): void => {
+      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(body));
+    };
+    if (path === "/admin/settings") return req.method === "GET" ? json(200, { settings: liveSettings() }) : send(res, 405, "method not allowed");
+    let name: string;
+    try {
+      name = decodeURIComponent(path.slice("/admin/accounts".length).replace(/^\//, ""));
+    } catch {
+      return send(res, 400, "bad request");
+    }
+    if (name === "" && req.method === "GET") return json(200, { accounts: accounts.list() });
+    if (name === "" && req.method === "POST") {
+      const body = await readJson(req) as { name?: unknown } | undefined;
+      try {
+        if (typeof body?.name !== "string") throw new Error("name must be a string.");
+        const token = accounts.create(body.name);
+        console.error(`[admin] account "${body.name}" created`);
+        return json(201, { name: body.name, token });
+      } catch (err) {
+        return json(400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (name === "export" && req.method === "GET") {
+      console.error("[admin] accounts exported");
+      return json(200, accounts.exportBundle(adminToken));
+    }
+    if (name === "import" && req.method === "POST") {
+      try {
+        const result = accounts.importBundle(await readJson(req), adminToken);
+        console.error(`[admin] accounts imported: ${result.added.length} added, ${result.skipped.length} already present`);
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        console.error("[admin] accounts import refused");
+        return json(400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (name.endsWith("/reset") && req.method === "POST") {
+      const who = name.slice(0, -"/reset".length);
+      const token = accounts.rotate(who);
+      if (token === undefined) return json(404, { error: `No account "${who}".` });
+      // The old token must stop working now, so end its live sessions as a revoke does.
+      for (const session of [...sessions.values()]) if (session.owner === who) void session.transport.close();
+      console.error(`[admin] account "${who}" token reset`);
+      return json(200, { name: who, token });
+    }
+    if (name !== "" && req.method === "DELETE") {
+      if (!accounts.revoke(name)) return json(404, { error: `No account "${name}".` });
+      // Revoking must end live sessions too, or the token would keep working until it idles out.
+      for (const session of [...sessions.values()]) if (session.owner === name) void session.transport.close();
+      console.error(`[admin] account "${name}" revoked`);
+      return json(200, { revoked: name });
+    }
+    return send(res, 405, "method not allowed");
+  };
+
+  // Who is connecting, for the log only. The address is Fly's hint (see sourceOf); the User-Agent is
+  // client-supplied, so it is cut to printable ASCII and a short length before it reaches the log.
+  const describeClient = (req: IncomingMessage): string => {
+    const agent = String(req.headers["user-agent"] ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, MAX_LOGGED_AGENT);
+    return `from ${sourceOf(req)}${agent ? ` (${agent})` : ""}`;
+  };
+
+  const openSession = async (owner: string, client: string, release: () => void): Promise<StreamableHTTPServerTransport> => {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: id => {
-        sessions.set(id, { owner, transport, lastSeen: Date.now() });
-        console.error(`MCP session opened by "${owner}" (${sessions.size} active)`);
+        sessions.set(id, { owner, transport, lastSeen: Date.now(), inflight: 0 });
+        release(); // the reservation becomes the registered session, counted once
+        console.error(`MCP session opened by "${owner}" ${client} (${sessions.size} active)`);
       },
     });
     transport.onclose = () => {
@@ -221,10 +336,12 @@ export function startHttpServer(
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
     if (path.startsWith("/dl/")) return serveDownload(req, res);
+    if (path === "/admin/accounts" || path.startsWith("/admin/accounts/") || path === "/admin/settings") return serveAdmin(req, res, path);
     if (path !== "/mcp") return send(res, 404, "not found");
     // A valid token is never throttled by failures, so a forged address or a flood of bad guesses
     // cannot lock a real person out. Only wrong attempts are counted and answered with 429.
-    const caller = authenticate(req.headers.authorization, tokens);
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const caller = authenticate(req.headers.authorization, tokens) ?? (bearer ? accounts?.authenticate(bearer) : undefined);
     if (!caller) {
       noteAuthFailure(req);
       const wait = Math.max(failedAuth.hit(sourceOf(req)), failedAuthAll.hit("all"));
@@ -239,21 +356,38 @@ export function startHttpServer(
       if (!session) return send(res, 404, "unknown or expired session; send initialize again");
       if (session.owner !== caller) return send(res, 403, "session belongs to another token");
       session.lastSeen = Date.now();
+      session.inflight++;
+      res.on("close", () => { session.inflight--; session.lastSeen = Date.now(); });
       const body = req.method === "POST" ? await readJson(req) : undefined;
       return session.transport.handleRequest(withCaller(req, caller), res, body);
     }
 
     const body = req.method === "POST" ? await readJson(req) : undefined;
     if (!isInitialize(body)) return send(res, 400, "no session; send initialize first");
-    if (sessions.size >= maxSessions) return send(res, 503, "too many active sessions; try again later");
-    const transport = await openSession(caller);
-    await transport.handleRequest(withCaller(req, caller), res, body);
+    // Count sessions still being opened too, or concurrent initializes would all pass the limit.
+    if (sessions.size + pendingOpens >= maxSessions) return send(res, 503, "too many active sessions; try again later");
+    // Opens still in flight count against their owner too, or one token could start many at once and pass the check together.
+    let ownSessions = pendingByOwner.get(caller) ?? 0;
+    for (const s of sessions.values()) if (s.owner === caller) ownSessions++;
+    if (ownSessions >= MAX_SESSIONS_PER_OWNER) return send(res, 429, "too many open sessions for this token; close one or wait for it to expire");
+    const release = reserveOpen(caller); // no await between the checks above and this line
+    let transport: StreamableHTTPServerTransport | undefined;
+    try {
+      transport = await openSession(caller, describeClient(req), release);
+      await transport.handleRequest(withCaller(req, caller), res, body);
+    } catch (err) {
+      if (transport && !transport.sessionId) void transport.close(); // never registered: do not leak it
+      throw err;
+    } finally {
+      release();
+    }
   };
 
   const http = createServer((req, res) => {
     // Set before anything else so SDK-written responses carry it too. Fly terminates TLS and redirects
     // plain HTTP, so every response a client sees here arrived over HTTPS.
     res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
+    res.setHeader("x-content-type-options", "nosniff");
     handler(req, res).catch(err => {
       if (err instanceof HttpError) {
         if (!res.headersSent) send(res, err.status, err.message);
@@ -267,7 +401,7 @@ export function startHttpServer(
   const sweeper = setInterval(() => {
     const cutoff = Date.now() - idleMs;
     for (const session of [...sessions.values()]) {
-      if (session.lastSeen < cutoff) void session.transport.close();
+      if (session.inflight === 0 && session.lastSeen < cutoff) void session.transport.close();
     }
   }, sweepMs);
   sweeper.unref();

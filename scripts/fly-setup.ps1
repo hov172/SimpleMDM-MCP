@@ -107,18 +107,37 @@ $bytes = New-Object byte[] 32
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 $rng.GetBytes($bytes)
 $Token = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
-"SIMPLEMDM_API_KEY=`"$Key`"`nMCP_HTTP_TOKEN=`"$Token`"" | & $Fly secrets import -a $App --stage
+# A second, separate secret lets you add and revoke people on the server later (the admin page).
+$rng.GetBytes($bytes)
+$AdminToken = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
+$Secrets = "SIMPLEMDM_API_KEY=`"$Key`"`nMCP_HTTP_TOKEN=`"$Token`"`nMCP_ADMIN_TOKEN=`"$AdminToken`""
+$Secrets | & $Fly secrets import -a $App --stage
 if ($LASTEXITCODE -ne 0) { Fail 'could not set the Fly secrets.' }
 
 New-Item -ItemType Directory -Force -Path 'reports' | Out-Null
 $TokenFile = Join-Path 'reports' "fly-$App-token.txt"
-[IO.File]::WriteAllText((Join-Path (Get-Location) $TokenFile), "$Token`n")
+# Create the file empty and lock it down BEFORE the token is written, so it is never readable by others.
+$TokenPath = Join-Path (Get-Location) $TokenFile
+[IO.File]::WriteAllText($TokenPath, "")
 if ($env:OS -eq 'Windows_NT') {
-  & icacls (Join-Path (Get-Location) $TokenFile) /inheritance:r /grant:r "${env:USERNAME}:(R,W)" *> $null
+  & icacls $TokenPath /inheritance:r /grant:r "${env:USERNAME}:(R,W)" *> $null
+  if ($LASTEXITCODE -ne 0) { Fail "Could not restrict $TokenFile to your account (icacls failed). Not writing the token." }
 } else {
-  & chmod 600 (Join-Path (Get-Location) $TokenFile)
+  & chmod 600 $TokenPath
 }
+[IO.File]::WriteAllText($TokenPath, "$Token`n")
 Write-Host "Token saved to $TokenFile (gitignored, owner-only). Copy it into a password manager."
+$AdminFile = Join-Path 'reports' "fly-$App-admin-token.txt"
+$AdminPath = Join-Path (Get-Location) $AdminFile
+[IO.File]::WriteAllText($AdminPath, "")
+if ($env:OS -eq 'Windows_NT') {
+  & icacls $AdminPath /inheritance:r /grant:r "${env:USERNAME}:(R,W)" *> $null
+  if ($LASTEXITCODE -ne 0) { Fail "Could not restrict $AdminFile to your account (icacls failed). Not writing the admin token." }
+} else {
+  & chmod 600 $AdminPath
+}
+[IO.File]::WriteAllText($AdminPath, "$AdminToken`n")
+Write-Host "Admin token saved to $AdminFile (gitignored, owner-only). It adds and revokes people; keep it in a password manager."
 
 Step 'Deploying (first build takes a few minutes)'
 & $Fly deploy -a $App --ha=false --primary-region $Region
@@ -151,7 +170,6 @@ Connect a client (the token is in $TokenFile; never paste it into chat or commit
 
   Codex:
     `$env:SIMPLEMDM_FLY_TOKEN = (Get-Content $TokenFile)
-    setx SIMPLEMDM_FLY_TOKEN (Get-Content $TokenFile)
     codex mcp add simplemdm-fly --url $Url/mcp --bearer-token-env-var SIMPLEMDM_FLY_TOKEN
 
   Claude Desktop: Customize > Connectors > + Add > Add custom connector
@@ -161,7 +179,9 @@ Connect a client (the token is in $TokenFile; never paste it into chat or commit
   Other clients: docs/fly-connect.md
 
 Next steps:
-  - Give each person their own token:   `$env:FLY_APP = '$App'; .\scripts\fly-users.ps1 add <name>
+  - Give each person their own token, then retire the shared one above:
+      `$env:MCP_ADMIN_TOKEN = (Get-Content $AdminFile); `$env:FLY_APP = '$App'; node scripts\admin-ui.mjs
+      fly secrets unset -a $App MCP_HTTP_TOKEN     (after everyone has their own; then delete the token file)
   - Watch usage and who is connected:   fly logs -a $App
   - Add a card in the Fly dashboard before any starter credit expires:
       https://fly.io/dashboard/$Org/billing

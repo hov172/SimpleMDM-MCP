@@ -60,7 +60,7 @@ const CURATED_SCHEMAS: AppleDeviceSchema[] = [
     keys: [
       { name: "SSID_STR", type: "string", required: true, description: "SSID of the Wi-Fi network." },
       { name: "AutoJoin", type: "boolean", description: "Automatically join this network." },
-      { name: "HiddenNetwork", type: "boolean", description: "Whether the SSID is hidden." },
+      { name: "HIDDEN_NETWORK", type: "boolean", description: "Whether the SSID is hidden." },
       { name: "EncryptionType", type: "string", required: true, enumValues: ["WEP", "WPA", "WPA2", "WPA3", "Any", "None"], description: "Wireless encryption type." },
       { name: "Password", type: "string", description: "Pre-shared key for personal networks." },
       { name: "EAPClientConfiguration", type: "dictionary", description: "Enterprise EAP configuration.", childKeys: [
@@ -294,7 +294,7 @@ function typeMatches(value: unknown, type: AppleSchemaValueType): boolean {
     case "array": return Array.isArray(value);
     case "dictionary":
     case "object": return typeof value === "object" && value !== null && !Array.isArray(value);
-    case "data": return typeof value === "string";
+    case "data": return typeof value === "string" && /^[A-Za-z0-9+/=\s]*$/.test(value); // base64 only: it is written unescaped into the plist
   }
 }
 
@@ -647,7 +647,7 @@ export function buildWifiProfilePayload(args: {
     SSID_STR: args.ssid,
     EncryptionType: typeof args.encryption_type === "string" ? args.encryption_type : "WPA2",
     AutoJoin: typeof args.auto_join === "boolean" ? args.auto_join : true,
-    HiddenNetwork: typeof args.hidden_network === "boolean" ? args.hidden_network : undefined,
+    HIDDEN_NETWORK: typeof args.hidden_network === "boolean" ? args.hidden_network : undefined,
     Password: typeof args.password === "string" ? args.password : undefined,
     EAPClientConfiguration: typeof args.eap_client_configuration === "object" && args.eap_client_configuration !== null
       ? args.eap_client_configuration

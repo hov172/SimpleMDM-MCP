@@ -11,6 +11,7 @@ export async function munkiReportIngest(route: string, body: unknown): Promise<u
   const res = await fetchWithRetry("MunkiReport", `${MR_BASE}${MR_PREFIX}${route}`, {
     method: "POST",
     headers: { "X-SimpleMDM-API-Key": API_KEY, "Content-Type": "application/json" },
+    redirect: "error", // fetch keeps custom headers on a cross-origin redirect, which would hand the API key to the target
     body: JSON.stringify(body),
   });
   if (!res.ok) await throwForStatus("MunkiReport", res);

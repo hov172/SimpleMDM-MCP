@@ -12,8 +12,8 @@ npm install
 npm run build
 ```
 
-Node 18 is the minimum supported version. CI runs against 18, 20, and 22;
-the published Docker image uses `node:26-alpine`.
+Node 22 is the minimum supported version (`engines` in `package.json`; Node 20 reached end of life in April 2026). CI runs
+against 22, 24 and 26; the Docker image uses `node:26-alpine`.
 
 Run against your own SimpleMDM account for testing:
 
@@ -26,6 +26,8 @@ npm run dev      # runs src/index.ts via tsx (no build step)
 ## Making changes
 
 - Keep PRs focused. One logical change per PR makes review easy.
+- Cut a release with the `version-bump` skill (`.claude/skills/version-bump`): bump, changelog, `npm run test`,
+  `chore: release X.Y.Z`, annotated tag, GitHub release.
 - If you add a new MCP tool, update:
   - the tool definition + `case` handler in `src/index.ts`
   - the per-domain tool tables in `docs/tools.md` under the right heading, AND the
@@ -48,14 +50,13 @@ npm run dev      # runs src/index.ts via tsx (no build step)
 ## Before you open the PR
 
 ```bash
-npm run build          # must succeed on Node 18 / 20 / 22
+npm run build          # must succeed on Node 22 / 24 / 26
 npm test               # builds, then runs the node:test suite
 npm pack --dry-run     # inspect tarball contents if packaging changed
 ```
 
-CI (`.github/workflows/build.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high`
-and `npm run build` across the Node 18/20/22 matrix on every push and PR to `main`. CI does
-not run the test suite, so run `npm test` locally.
+CI (`.github/workflows/build.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high` and `npm test` (which builds first), then checks that `dist/index.js` exists, on Node 22, 24 and 26 for every push and PR to `main`.
+Run `npm test` locally before opening a PR.
 
 ## Tests
 
@@ -64,7 +65,7 @@ test framework dependency. The `test` script builds first and then runs
 `node --test test/*.mjs test/reports/*.mjs test/findings/*.mjs test/safety/*.mjs`, so tests
 always exercise the compiled `dist/` output.
 
-Coverage spans ~80 test files: pure helpers, tool dispatch with mocked `fetch`
+Coverage spans ~90 test files: pure helpers, tool dispatch with mocked `fetch`
 (`test/mock_api.test.mjs`), cache-invalidation coverage enforcement, the report
 engine (`test/reports/`), the findings middleware (`test/findings/`), the write-safety layer
 (`test/safety/`), a golden-fixture parity suite (`test/golden/` — see its
@@ -110,6 +111,10 @@ This repo ships two permission profiles:
   `.claude/settings.local.json` (gitignored) or `~/.claude/settings.json`
   to use it.
 
+Both files name the MCP server `simplemdm` (`mcp__simplemdm__*`), the same name the README
+quick-start registers. If you register it under another name, change the prefix in these files too,
+or the rules never match.
+
   Common dev-workflow commands are deliberately **allowed** in the template
   even though they sound scary: `git commit --amend`, `git rebase`,
   `git restore --staged`, `killall`/`pkill`/`kill -9`, `docker rm`/`rmi`,
@@ -128,8 +133,7 @@ commit destructive allows to the tracked `.claude/settings.json`.
 
 ## Scope
 
-This repo wraps the SimpleMDM REST API as an MCP server. Changes that
-extend SimpleMDM coverage or improve MCP client compatibility are welcome.
-Changes that add unrelated functionality (other MDMs, unrelated tools,
-framework conversions) are likely out of scope — open an issue first to
+This repo wraps the SimpleMDM REST API (and the MunkiReport module) as an MCP server. Changes that
+extend that coverage or improve MCP client compatibility are welcome. Unrelated functionality
+(other MDMs, unrelated tools, framework conversions) is likely out of scope — open an issue first to
 discuss before investing time.

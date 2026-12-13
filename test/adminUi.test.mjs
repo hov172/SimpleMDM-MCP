@@ -81,7 +81,7 @@ function sandbox() {
 
 async function start(opts = {}) {
   const sb = sandbox();
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, settingsFile: sb.settings, retentionFile: sb.retention, wake: async () => {}, wakeDelayMs: 5, flyToml: sb.flyToml, key: KEY, ...opts });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, limitsFile: sb.limits, settingsFile: sb.settings, retentionFile: sb.retention, wake: async () => {}, wakeDelayMs: 5, flyToml: sb.flyToml, key: KEY, legacyPeople: true, ...opts });
   const { port } = await admin.listen(0);
   const call = (method, path, { headers = {}, body, key = KEY, host = `127.0.0.1:${port}`, json = true } = {}) =>
     new Promise((res, rej) => {
@@ -216,7 +216,7 @@ test("interoperates with fly-users.sh: reads an existing registry", async () => 
   const { mkdirSync } = await import("node:fs");
   mkdirSync(join(sb.dir, "reports"), { recursive: true });
   writeFileSync(sb.registry, `carol:${"a".repeat(64)}\n`);
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, key: KEY });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, key: KEY, legacyPeople: true });
   const { port } = await admin.listen(0);
   try {
     const res = await new Promise(r => request({ host: "127.0.0.1", port, path: "/api/users", headers: { host: `127.0.0.1:${port}`, "x-admin-key": KEY } }, resp => { let t = ""; resp.on("data", d => (t += d)); resp.on("end", () => r(JSON.parse(t))); }).end());
@@ -244,7 +244,7 @@ test("shuts down after the idle timeout", async () => {
 test("rejects oversized request bodies", async () => {
   const { admin, call } = await start();
   try {
-    const res = await call("POST", "/api/users", { body: { name: "a", pad: "x".repeat(10_000) } });
+    const res = await call("POST", "/api/users", { body: { name: "a", pad: "x".repeat(40_000) } });
     assert.equal(res.status, 413);
   } finally { await admin.close(); }
 });
@@ -461,7 +461,7 @@ test("registry: invalid lines are refused, not echoed, and never rewritten", asy
   mkdirSync(join(sb.dir, "reports"), { recursive: true });
   const evil = `alice:${"a".repeat(64)}\nbob:abc"\nINJECT="x"\n`;
   writeFileSync(sb.registry, evil);
-  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, flyToml: sb.flyToml, key: KEY });
+  const admin = createAdminServer({ app: "test-app", flyBin: sb.fly, registry: sb.registry, toolLists: sb.toolLists, flyToml: sb.flyToml, key: KEY, legacyPeople: true });
   const { port } = await admin.listen(0);
   const call = (method, path, body) => new Promise(r => { const q = request({ host: "127.0.0.1", port, path, method, headers: { host: `127.0.0.1:${port}`, "x-admin-key": KEY, "content-type": "application/json" } }, s => { let t = ""; s.on("data", d => (t += d)); s.on("end", () => r({ status: s.statusCode, text: t })); }); q.end(body ? JSON.stringify(body) : undefined); });
   try {
@@ -1146,4 +1146,158 @@ test("storage: a machine that never wakes ends as unreachable, not a hang or a c
     const out = (await call("GET", "/api/storage")).json();
     assert.equal(out.machine, "unreachable");
   } finally { await admin.close(); }
+});
+
+// ── server-side accounts mode (MCP_ADMIN_TOKEN) ──────────────────────────────
+test("with an admin token the page manages the server's accounts: no Fly secret writes, no local file", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "q".repeat(40);
+  const accounts = new AccountStore(join(mkdtempSync(join(tmpdir(), "acct-ui-")), ".accounts.json"));
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+  await new Promise(r => http.once("listening", r));
+  const { admin, call, sb } = await start({ adminToken: ADMIN, serverUrl: `http://127.0.0.1:${http.address().port}` });
+  try {
+    const made = await call("POST", "/api/users", { body: { name: "frank" } });
+    assert.equal(made.status, 201);
+    const first = made.json();
+    assert.match(first.token, /^[0-9a-f]{64}$/);
+    assert.equal(accounts.authenticate(first.token), "frank");
+    assert.deepEqual((await call("GET", "/api/status")).json().users, ["frank"]);
+    assert.equal((await call("GET", "/api/status")).json().serverAccounts, true);
+    assert.equal((await call("GET", "/api/users/frank")).status, 410); // tokens show once
+    const reset = (await call("POST", "/api/users/frank/reset", { body: {} })).json();
+    assert.notEqual(reset.token, first.token);
+    assert.equal(accounts.authenticate(first.token), undefined);
+    assert.equal(accounts.authenticate(reset.token), "frank");
+    assert.equal((await call("DELETE", "/api/users/frank")).status, 200);
+    assert.deepEqual((await call("GET", "/api/users")).json().users, []);
+    assert.equal((await call("PUT", "/api/users-file", { body: { path: "/x.txt" } })).status, 404);
+    assert.equal(sb.secrets(), ""); // nothing was sent to Fly
+    assert.ok(!existsSync(sb.registry));
+  } finally {
+    await admin.close();
+    http.closeAllConnections();
+    await new Promise(r => http.close(r));
+  }
+});
+
+test("page export and import move people between two servers; tokens keep working, signature and size are enforced", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "w".repeat(40);
+  const servers = [];
+  const boot = async () => {
+    const accounts = new AccountStore(join(mkdtempSync(join(tmpdir(), "acct-ex-")), ".accounts.json"));
+    const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+    await new Promise(r => http.once("listening", r));
+    const page = await start({ adminToken: ADMIN, serverUrl: `http://127.0.0.1:${http.address().port}` });
+    servers.push({ http, page });
+    return { accounts, call: page.call };
+  };
+  try {
+    const one = await boot();
+    const two = await boot();
+    const created = (await one.call("POST", "/api/users", { body: { name: "gina" } })).json();
+    const exported = await one.call("GET", "/api/accounts/export");
+    assert.equal(exported.status, 200);
+    assert.ok(!exported.text.includes(created.token));
+    const bundle = exported.json();
+    const done = await two.call("POST", "/api/accounts/import", { body: bundle });
+    assert.deepEqual(done.json(), { added: ["gina"], skipped: [] });
+    assert.equal(two.accounts.authenticate(created.token), "gina");
+    assert.deepEqual((await two.call("POST", "/api/accounts/import", { body: bundle })).json(), { added: [], skipped: ["gina"] });
+    const forged = { ...bundle, accounts: [...bundle.accounts, { name: "eve", hash: "a".repeat(64), created: "" }] };
+    const refused = await two.call("POST", "/api/accounts/import", { body: forged });
+    assert.equal(refused.status, 400);
+    assert.match(refused.json().error, /signature/);
+    // The page answers 413 and closes while the client is still uploading, so a fast client sees the 413
+    // and a slow one sees the connection reset. Either way the oversize body was refused.
+    const tooBig = await two.call("POST", "/api/accounts/import", { body: { pad: "x".repeat(600 * 1024) } }).then(r => r.status, e => e.code);
+    assert.ok(tooBig === 413 || tooBig === "ECONNRESET" || tooBig === "EPIPE", `unexpected result ${tooBig}`);
+    assert.equal((await two.call("GET", "/api/accounts/export", { key: "" })).status, 401); // needs the page's key
+  } finally {
+    for (const { http, page } of servers) {
+      await page.admin.close();
+      http.closeAllConnections();
+      await new Promise(r => http.close(r));
+    }
+  }
+});
+
+test("with an admin token every setting comes from the server, so two computers agree and no local file is used", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key-should-never-be-reported";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "v".repeat(40);
+  const saved = {};
+  const setEnv = (name, value) => { saved[name] = process.env[name]; process.env[name] = value; };
+  setEnv("SIMPLEMDM_TOOL_ALLOWLIST", "get_*,list_*");
+  setEnv("SIMPLEMDM_TOOL_DENYLIST", "__none__");
+  setEnv("MCP_HTTP_RATE_LIMIT", "77");
+  setEnv("MCP_REPORTS_MAX_AGE_DAYS", "14");
+  const accounts = new AccountStore(join(mkdtempSync(join(tmpdir(), "acct-set-")), ".accounts.json"));
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+  await new Promise(r => http.once("listening", r));
+  const serverUrl = `http://127.0.0.1:${http.address().port}`;
+  const pages = [];
+  const boot = async () => { const p = await start({ adminToken: ADMIN, serverUrl }); pages.push(p); return p; };
+  try {
+    const raw = await fetch(`${serverUrl}/admin/settings`, { headers: { authorization: `Bearer ${ADMIN}` } });
+    const reported = (await raw.json()).settings;
+    assert.deepEqual(Object.keys(reported).sort(), ["MCP_HTTP_AUTH_FAIL_LIMIT", "MCP_HTTP_RATE_LIMIT", "MCP_REPORTS_KEEP_LATEST", "MCP_REPORTS_MAX_AGE_DAYS", "SIMPLEMDM_TOOL_ALLOWLIST", "SIMPLEMDM_TOOL_DENYLIST"]);
+    assert.ok(!JSON.stringify(reported).includes("dummy-key"));
+    assert.equal((await fetch(`${serverUrl}/admin/settings`)).status, 401);
+    assert.equal((await fetch(`${serverUrl}/admin/settings`, { method: "POST", headers: { authorization: `Bearer ${ADMIN}` } })).status, 405);
+
+    const one = await boot();
+    const two = await boot(); // a second computer: its own empty reports/ folder
+    process.env.FAKE_SECRETS_LIST = "SIMPLEMDM_TOOL_ALLOWLIST abc 2026\nMCP_HTTP_RATE_LIMIT abc 2026\nMCP_REPORTS_MAX_AGE_DAYS abc 2026";
+    for (const { call } of [one, two]) {
+      const tools = (await call("GET", "/api/tools")).json();
+      assert.deepEqual(tools.allow, ["get_*", "list_*"]);
+      assert.deepEqual(tools.deny, []); // the "match nothing" placeholder is shown as empty
+      assert.equal(tools.source, "saved");
+      const limits = (await call("GET", "/api/limits")).json();
+      assert.equal(limits.rate, 77);
+      assert.equal(limits.source, "saved");
+      const retention = (await call("GET", "/api/retention")).json();
+      assert.equal(retention.maxAgeDays, 14);
+    }
+    const put = await one.call("PUT", "/api/limits", { body: { rate: 55, authFail: 9 } });
+    assert.equal(put.status, 200);
+    assert.ok(two.sb.secrets().includes('MCP_HTTP_RATE_LIMIT="55"')); // the shared fake fly writes into the newest sandbox
+    assert.ok(!existsSync(one.sb.limits)); // nothing saved on this computer
+  } finally {
+    for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    delete process.env.FAKE_SECRETS_LIST;
+    for (const p of pages) await p.admin.close();
+    http.closeAllConnections();
+    await new Promise(r => http.close(r));
+  }
+});
+
+// ── review fixes: legacy mode cannot report a revocation it cannot make ───────
+test("without MCP_ADMIN_TOKEN the page refuses to add or remove people unless the operator says the server never started", async () => {
+  const { admin, call, sb } = await start({ legacyPeople: false });
+  try {
+    for (const [method, path, body] of [["POST", "/api/users", { name: "alice" }], ["DELETE", "/api/users/alice", undefined]]) {
+      const res = await call(method, path, body ? { body } : undefined);
+      assert.equal(res.status, 409);
+      assert.match(res.json().error, /MCP_ADMIN_TOKEN/);
+      assert.match(res.json().error, /FLY_USERS_LEGACY/);
+    }
+    assert.equal(sb.calls(), ""); // nothing was sent to Fly
+    assert.ok(!existsSync(sb.registry));
+  } finally {
+    await admin.close();
+  }
 });

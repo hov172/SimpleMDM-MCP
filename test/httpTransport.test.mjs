@@ -224,3 +224,63 @@ test("rotating forged source addresses cannot dodge the throttle: a global failu
     assert.equal((await send(ALICE, "198.51.100.200")).status, 200, "valid tokens are unaffected by the flood");
   });
 });
+
+test("session-open log names the client address and a cleaned User-Agent, never the token", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (...a) => { lines.push(a.join(" ")); };
+  const http = startHttpServer(createServer, TOKENS, 0);
+  await new Promise(r => http.once("listening", r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${http.address().port}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${ALICE}`, "fly-client-ip": "203.0.113.9", "user-agent": "Test-Client/1.0 " + "x".repeat(200) },
+      body: JSON.stringify(INIT),
+    });
+    assert.equal(res.status, 200);
+  } finally {
+    console.error = original;
+    http.closeAllConnections();
+    await new Promise(r => http.close(r));
+  }
+  const line = lines.find(l => l.includes("session opened"));
+  assert.match(line, /opened by "alice" from 203\.0\.113\.9 \(Test-Client\/1\.0 x+\)/);
+  assert.ok(line.length < 200 && !line.includes(ALICE));
+});
+
+test("one token cannot take every session slot", async () => {
+  await withServer({}, async base => {
+    for (let i = 0; i < 8; i++) assert.equal((await rpc(base, ALICE, INIT)).status, 200);
+    assert.equal((await rpc(base, ALICE, INIT)).status, 429);
+    assert.equal((await rpc(base, BOB, INIT)).status, 200); // other people are unaffected
+  });
+});
+
+test("overlapping initializes from one token cannot pass the per-token limit together", async () => {
+  // A slow session setup keeps many opens in flight at once, which is when a check that only counts
+  // registered sessions lets every one of them through.
+  const slow = () => {
+    const server = createServer();
+    const connect = server.connect.bind(server);
+    server.connect = async transport => { await new Promise(r => setTimeout(r, 80)); return connect(transport); };
+    return server;
+  };
+  const http = startHttpServer(slow, TOKENS, 0, {});
+  await new Promise(r => http.once("listening", r));
+  const base = `http://127.0.0.1:${http.address().port}`;
+  try {
+    const results = await Promise.all(Array.from({ length: 14 }, () => rpc(base, ALICE, INIT)));
+    assert.equal(results.filter(r => r.status === 200).length, 8);
+    assert.equal(results.filter(r => r.status === 429).length, 6);
+    assert.equal((await rpc(base, BOB, INIT)).status, 200); // the other person still has room
+  } finally {
+    http.closeAllConnections();
+    http.close();
+  }
+});
+
+test('a person named "default" in MCP_HTTP_TOKENS is refused: that name belongs to MCP_HTTP_TOKEN', () => {
+  assert.throws(() => parseTokens(undefined, `default:${"d".repeat(40)}`), /reserved for MCP_HTTP_TOKEN/);
+  assert.throws(() => parseTokens("s".repeat(40), `default:${"d".repeat(40)},amy:${"a".repeat(40)}`), /reserved for MCP_HTTP_TOKEN/);
+  assert.deepEqual(parseTokens("s".repeat(40), `amy:${"a".repeat(40)}`).map(e => e.name), ["default", "amy"]);
+});

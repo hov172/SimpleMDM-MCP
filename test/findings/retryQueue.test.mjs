@@ -124,3 +124,47 @@ test("drainQueue against a non-existent queue dir (nothing ever enqueued) return
   const result = await drainQueue();
   assert.deepStrictEqual(result, { attempted: 0, succeeded: 0, failed: 0 });
 });
+
+// ── review fixes: events are never merged, snapshots keep only the newest ────
+test("two action failures from the same tool on different devices are both queued", async () => {
+  resetEnv({ MCP_FINDINGS_QUEUE_DIR: QUEUE_DIR });
+  await enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_lock_device", replace: false, findings: [{ device: "A" }] } });
+  await enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_lock_device", replace: false, findings: [{ device: "B" }] } });
+  const files = await listQueueFiles();
+  assert.equal(files.length, 2);
+  const devices = [];
+  for (const f of files) devices.push(JSON.parse(await fs.readFile(path.join(QUEUE_DIR, f), "utf8")).body.findings[0].device);
+  assert.deepEqual(devices.sort(), ["A", "B"]);
+  const result = await drainQueue();
+  assert.equal(result.succeeded, 2);
+  assert.equal(rich.length, 2); // both reach MunkiReport after recovery
+});
+
+test("replace:true snapshots from one source keep only the newest, and an event beside them is untouched", async () => {
+  resetEnv({ MCP_FINDINGS_QUEUE_DIR: QUEUE_DIR });
+  await enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_fleet", replace: true, findings: [{ n: 1 }] } });
+  await enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_fleet", replace: false, findings: [{ event: "x" }] } });
+  await enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_fleet", replace: true, findings: [{ n: 2 }] } });
+  const bodies = [];
+  for (const f of await listQueueFiles()) bodies.push(JSON.parse(await fs.readFile(path.join(QUEUE_DIR, f), "utf8")).body);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.some(b => b.replace === true && b.findings[0].n === 2), "newest snapshot kept");
+  assert.ok(!bodies.some(b => b.findings[0].n === 1), "older snapshot dropped");
+  assert.ok(bodies.some(b => b.replace === false), "the event is still queued");
+});
+
+test("overlapping enqueues of one source's snapshot leave exactly the newest one, never none", async () => {
+  resetEnv({ MCP_FINDINGS_QUEUE_DIR: QUEUE_DIR });
+  for (let round = 0; round < 5; round++) {
+    await Promise.all(Array.from({ length: 12 }, (_, i) => enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_fleet", replace: true, findings: [{ round, i }] } })));
+    const files = (await listQueueFiles()).filter(f => f.endsWith(".json"));
+    assert.equal(files.length, 1, `round ${round}: one snapshot must survive`);
+  }
+  // another source is untouched by that source's replacement
+  await Promise.all([
+    enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_a", replace: true, findings: [] } }),
+    enqueue({ route: "/ingest_mcp_findings", body: { source: "mcp_auto_b", replace: true, findings: [] } }),
+  ]);
+  assert.equal((await listQueueFiles()).filter(f => f.endsWith(".json")).length, 3);
+  assert.ok(!(await listQueueFiles()).includes(".queue.lock"), "the lock is released");
+});

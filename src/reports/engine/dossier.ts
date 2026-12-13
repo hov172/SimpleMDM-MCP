@@ -1,5 +1,5 @@
-import { join, dirname } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { join, dirname, basename } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Column, Row } from "./csv.js";
 import { toCsv, reportOnlyGate, type Format } from "./csv.js";
 import type { DocBlock, DocSection, PageStyle, ReportDocument } from "./document.js";
@@ -151,6 +151,13 @@ export class Dossier {
       }
     }
 
+    // Rendered html/pdf/docx are listed and hashed in the manifest like every other deliverable.
+    const recordRendered = (path: string, description: string): void => {
+      if (!existsSync(path)) return;
+      const buf = readFileSync(path);
+      files.push({ name: basename(path), description, rows: null, sha256: _sha256(buf), bytes: buf.length });
+    };
+
     // 2. Markdown + optional html/pdf/docx (skip for pure csv)
     if (opts.format !== "csv") {
       const md = renderMarkdown(this.doc, this._bodyParts.length > 0 ? this._bodyParts : undefined);
@@ -167,12 +174,14 @@ export class Dossier {
           label: this.doc.title,
         });
         skipped.push(...r.skipped);
+        recordRendered(htmlPath, "Combined dossier (HTML)"); recordRendered(pdfPath, "Combined dossier (PDF)");
       }
 
       if (opts.format === "docx" || opts.format === "all") {
         const docxPath = join(outDir, this.mdName.replace(/\.md$/, ".docx"));
         const docx = mdToDocx(join(outDir, this.mdName), docxPath);
         if (!docx.ok) skipped.push({ artifact: "docx", reason: docx.reason ?? "unknown" });
+        else recordRendered(docxPath, "Combined dossier (DOCX)");
       }
     }
 

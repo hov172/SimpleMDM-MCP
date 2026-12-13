@@ -13,8 +13,7 @@ This repo ships two permission profiles for [Claude Code](https://docs.claude.co
 **To activate auto mode for your user:**
 
 ```bash
-# Copy the template into your personal Claude config
-cp .claude/settings.auto.example.json ~/.claude/settings.json
+# Merge the template's "permissions" block into ~/.claude/settings.json (a plain cp would replace the whole file)
 # …or as a project-local override (gitignored)
 cp .claude/settings.auto.example.json .claude/settings.local.json
 ```

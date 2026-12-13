@@ -1,10 +1,23 @@
 # Write Safety — Deep Dive
 
 The write-safety layer (added in 0.36.0) makes write-enabled operation safe by
-default: every one of the 87 write tools is risk-tiered, previewable via
+default: every one of the 87 SimpleMDM write tools is risk-tiered, previewable via
 `dry_run`, audit-logged, and — for the dangerous tiers — impossible to execute
 in a single call. It exists so that an LLM client (or a confused human) can
 never wipe, unenroll, or delete anything without an explicit second step.
+
+## Every gate, in order
+
+| Gate | Set by | Effect |
+|---|---|---|
+| `SIMPLEMDM_ALLOW_WRITES` | environment | Unset: every write is refused (87 SimpleMDM and MunkiReport tools, which is 84 SimpleMDM plus 3 MunkiReport module writes). |
+| `MCP_HTTP_ALLOW_WRITES` | HTTP operator | Remote callers are read-only unless `true`. |
+| `SIMPLEMDM_TOOL_ALLOWLIST` / `_DENYLIST` | environment | A tool outside the lists is hidden from `tools/list` and refused. |
+| API key scope | upstream | The service answers 403 when the right is missing. |
+| `dry_run: true` | caller | Returns the plan only; no API call. |
+| Tier high/critical with `SIMPLEMDM_CONFIRM_MODE` on | environment + caller | A plan first, then a single-use confirm token (120 s, at most 600). |
+| Audit log writable (`MCP_WRITE_AUDIT_DIR`) | environment | If the log cannot be written, high and critical writes are refused. |
+| `show_secrets` | caller | Always refused over HTTP. |
 
 **With `SIMPLEMDM_ALLOW_WRITES` unset (the default), none of this activates** —
 every write tool refuses to run with "Write actions are disabled", exactly as in
@@ -27,8 +40,7 @@ isn't registered) fails CI.
 | `high` | User-visible device impact or security-state change | **Yes** | `lock_device`, `restart_device`, `update_os`, lost-mode enable/disable, password/key rotation, `create_script_job` |
 | `critical` | Irreversible or destructive | **Yes** | `wipe_device`, `unenroll_device`, `disable_activation_lock`, all `delete_*`, all `clear_*` |
 
-The `critical` tier is the single source of truth for the MCP
-`destructiveHint` annotation.
+The `high` and `critical` tiers carry the MCP `destructiveHint` annotation, which clients may use to show their own confirmation prompt. Low and medium writes carry no hint.
 
 ## The two-step confirm flow (high / critical)
 
@@ -57,7 +69,8 @@ executes it. Semantics that matter:
 - **Bound to the exact arguments** — the token wraps a SHA-256 hash of the tool
   name + canonicalized arguments (key order doesn't matter; `confirm_token` and
   `dry_run` are excluded). Change any argument and the token is rejected.
-- **Expiring** — TTL defaults to 120 s (`SIMPLEMDM_CONFIRM_TTL_SECONDS`).
+- **Expiring** — TTL defaults to 120 s (`SIMPLEMDM_CONFIRM_TTL_SECONDS`); values above 600 are capped at 600.
+- **Per account** — over HTTP a token can be redeemed only by the account that asked for the plan.
   Malformed TTL values **fail closed** to 120 with a stderr warning.
 - **In-memory** — a server restart clears tokens; the only consequence is
   requesting a fresh plan.
@@ -70,6 +83,10 @@ the write actually ran. `targets` resolve only for writes that name devices
 (`device_id`/`device_ids`, first 25 resolved via a read call; unresolvable ids are flagged `unresolved: true`); other writes show `targets: []` with `args` as the
 source of truth.
 
+## What the gate does not stop
+
+The confirm token is returned to the model that asked for it, so the gate proves a plan was shown and the same arguments were repeated, not that a person clicked anything. Text injected through a device name, a report or a script's output could steer a model through both steps. The barriers that hold are `SIMPLEMDM_ALLOW_WRITES` (off by default), `MCP_HTTP_ALLOW_WRITES` (off by default for remote callers), the tool allow and deny lists, and your MCP client's own per-call approval prompt (keep it on for write tools; `destructiveHint` is set for the high and critical tiers so clients show it). For shared remote use leave `MCP_HTTP_ALLOW_WRITES` unset. The server also tells clients to treat tool results as data, which helps but is not a guarantee. Medium and low tiers need no token, including `create_script`, `update_script` and profile assignment: deny them with `SIMPLEMDM_TOOL_DENYLIST` if a deployment should never change them.
+
 ## `dry_run`
 
 Every write tool — any tier — accepts `dry_run: true` and returns the same plan
@@ -78,6 +95,8 @@ Dry runs never require or consume tokens and are audit-logged as phase
 `dry_run`.
 
 ## Audit log
+
+With confirm mode on, a high or critical plan is refused when the audit log cannot be written (bad `MCP_WRITE_AUDIT_DIR`, full disk), so the write cannot start. With `SIMPLEMDM_CONFIRM_MODE=off`, or if the log fails after the plan, the write still runs and only a stderr warning records the failed log write. Secrets in argument keys are redacted at every depth before anything is written; redaction is by key name only, so a secret inside a text value (for example a script's contents) is not masked, and every remote token holder can read the log with `get_write_audit_log`.
 
 Every write invocation is appended to a JSONL file — one line per event:
 
@@ -88,6 +107,7 @@ Every write invocation is appended to a JSONL file — one line per event:
 | `tool`, `tier`, `ts`, `event_id` | what, how risky, when, unique id |
 | `args` | redacted — keys containing pin/password/passcode/secret/token/key/cookie/auth become `[REDACTED]` |
 | `args_hash`, `token_id` | correlate a plan with its execution |
+| `caller` | account name of the remote person who made the call; absent for local (stdio) use |
 | `http_status`, `error`, `duration_ms` | execute-path details |
 
 Files are daily (`audit-YYYYMMDD.jsonl`) under `MCP_WRITE_AUDIT_DIR` (default

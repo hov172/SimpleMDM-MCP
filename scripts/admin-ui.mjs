@@ -6,23 +6,24 @@
 // Serves a small page on 127.0.0.1 (port 47300, or any free port if that is busy) and prints a one-time link
 // and a 6-digit PIN. The link carries a
 // single-use code that the page swaps for a per-launch key held only in the page's memory.
-// It manages per-person MCP tokens through the same registry file as scripts/fly-users.sh
-// (reports/fly-users.txt) and applies them to Fly with `fly secrets import` over stdin.
+// It manages per-person MCP tokens. With MCP_ADMIN_TOKEN set it uses the server's /admin/accounts
+// endpoints; otherwise it uses the registry file shared with scripts/fly-users.sh (reports/fly-users.txt)
+// and applies it to Fly with `fly secrets import` over stdin.
 // It also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
 // Fly secrets, which override fly.toml) and can REPLACE the SimpleMDM API key. The key is
 // write-only: validated against SimpleMDM, sent to Fly over stdin, never stored or readable.
 // Exits after 30 minutes idle.
 //
 // Options: --users-file PATH (where the people list is kept), --no-open.
-// Optional: FLY_BIN, FLY_USERS_FILE, FLY_RETENTION_FILE, FLY_TOOL_LISTS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
+// Optional: MCP_ADMIN_TOKEN, FLY_BIN, FLY_USERS_FILE, FLY_RETENTION_FILE, FLY_TOOL_LISTS_FILE, FLY_LIMITS_FILE, FLY_ADMIN_SETTINGS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/; // no leading "-": a name must never read as a flag
 const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
 const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
 const MAX_TOOL_PATTERNS = 300;
@@ -60,7 +61,11 @@ const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const KEY_VAR = "SIMPLEMDM_API_KEY";
 const DEFAULT_API_URL = "https://a.simplemdm.com/api/v1";
 const KEY_CHECK_TIMEOUT_MS = 15_000;
-const MAX_BODY_BYTES = 4096;
+/** Escape for a double-quoted dotenv value (Fly's secrets import). */
+const dq = v => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const hasControlChars = v => /[\u0000-\u001f\u007f]/.test(v);
+const IMPORT_BODY_BYTES = 512 * 1024; // a full account export (up to 1000 people)
+const MAX_BODY_BYTES = 16384; // fits a long tool list once JSON-escaped
 const LOG_LINES = 200;
 const ANSI_CODES = /\u001b\[[0-9;]*[A-Za-z]/g;
 const DEFAULT_PORT = 47300;
@@ -100,6 +105,9 @@ function runFly(flyBin, args, input, { maxBuffer = 4 * 1024 * 1024 } = {}) {
     const child = execFile(flyBin, args, { maxBuffer, timeout: 120_000 }, (error, stdout, stderr) =>
       done({ ok: !error, out: String(stdout), err: String(stderr) }),
     );
+    // fly may exit before it reads stdin (bad login, crash); the write then fails with EPIPE, and an
+    // unhandled stream error would take this page down. The exit code already reports the failure.
+    child.stdin.on("error", () => {});
     if (input !== undefined) child.stdin.end(input);
   });
 }
@@ -144,7 +152,7 @@ export function usersFileProblem(path) {
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
   const git = args => {
     try {
-      return { status: 0, out: execFileSync("git", ["-C", dir, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString() };
+      return { status: 0, out: execFileSync("git", ["-c", "core.fsmonitor=", "-C", dir, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString() };
     } catch (error) {
       return { status: error.code === "ENOENT" ? "missing" : error.status, err: String(error.stderr ?? "") };
     }
@@ -200,7 +208,7 @@ function parseStorage(out) {
 function readRegistry(path) {
   if (!existsSync(path)) return [];
   const entries = [];
-  readFileSync(path, "utf8").split("\n").forEach((line, index) => {
+  readFileSync(path, "utf8").split(/\r?\n/).forEach((line, index) => {
     if (line.trim() === "") return;
     const match = REGISTRY_LINE.exec(line);
     // The line itself is never echoed: it may be a corrupted secret.
@@ -212,8 +220,16 @@ function readRegistry(path) {
 
 function writeRegistry(path, entries) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, entries.map(e => `${e.name}:${e.token}\n`).join(""), { mode: 0o600 });
-  chmodSync(path, 0o600);
+  // Write then rename: this file is the only copy of every token, so a crash mid-write must not truncate it.
+  // The temp name is random and opened exclusively ("wx"), so a symlink planted at a guessable ".tmp" is never followed.
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, entries.map(e => `${e.name}:${e.token}\n`).join(""), { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* never created */ }
+    throw error;
+  }
 }
 
 function readTomlDefaults(path) {
@@ -252,14 +268,14 @@ function normalizePatterns(value, label) {
   return cleaned;
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolveBody, reject) => {
     let size = 0;
     const chunks = [];
     req.on("data", chunk => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        if (size - chunk.length <= MAX_BODY_BYTES) reject(Object.assign(new Error("body too large"), { status: 413 }));
+      if (size > maxBytes) {
+        if (size - chunk.length <= maxBytes) reject(Object.assign(new Error("body too large"), { status: 413 }));
         return; // discard the rest; the 413 response closes the connection
       }
       chunks.push(chunk);
@@ -277,7 +293,18 @@ function readBody(req) {
   });
 }
 
-export function createAdminServer({ app, flyBin = "fly", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), wake = null, wakeDelayMs = 3000, retentionFile = join("reports", "fly-retention.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.env.FLY_USERS_LEGACY === "1", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), wake = null, wakeDelayMs = 3000, retentionFile = join("reports", "fly-retention.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, adminToken, serverUrl = `https://${app}.fly.dev`, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
+  // The saved copies of the tool lists, limits and retention are only read when there is no server
+  // admin token. With one, the server's own live values are the truth, so every computer agrees.
+  const localRead = file => (!adminToken && existsSync(file) ? readFileSync(file, "utf8") : undefined);
+  const localWrite = (file, text) => {
+    if (adminToken) return;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text, { mode: 0o600 });
+  };
+  const localRemove = file => {
+    if (!adminToken && existsSync(file)) unlinkSync(file);
+  };
   const audit = message => log(`[admin] ${new Date().toISOString()} ${message}`);
   let codeDeadline = Infinity;
   let registryPath = registry; // can be changed from the page
@@ -388,18 +415,15 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   };
 
   // ── automatic deletion of old report folders (applied by the app itself) ────
-  const currentRetention = () => {
+  const localRetention = () => {
     const base = { defaults: { maxAgeDays: 0, keepLatest: DEFAULT_KEEP_LATEST }, max: { maxAgeDays: MAX_RETENTION_DAYS, keepLatest: MAX_KEEP_LATEST } };
     if (!existsSync(retentionFile)) return { maxAgeDays: 0, keepLatest: DEFAULT_KEEP_LATEST, source: "defaults", ...base };
     const saved = JSON.parse(readFileSync(retentionFile, "utf8"));
     return { maxAgeDays: saved.maxAgeDays, keepLatest: saved.keepLatest, source: "saved", ...base };
   };
   const restoreRetention = previous => {
-    if (previous === undefined) {
-      if (existsSync(retentionFile)) unlinkSync(retentionFile);
-    } else {
-      writeFileSync(retentionFile, previous, { mode: 0o600 });
-    }
+    if (previous === undefined) localRemove(retentionFile);
+    else localWrite(retentionFile, previous);
   };
   const rangedWhole = (value, label, min, max) => {
     if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
@@ -410,27 +434,26 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   const saveRetention = body =>
     serialized(async () => {
       const settings = { maxAgeDays: rangedWhole(body.maxAgeDays, "Days to keep", 0, MAX_RETENTION_DAYS), keepLatest: rangedWhole(body.keepLatest, "Newest to always keep", 1, MAX_KEEP_LATEST) };
-      const previous = existsSync(retentionFile) ? readFileSync(retentionFile, "utf8") : undefined;
-      mkdirSync(dirname(retentionFile), { recursive: true });
-      writeFileSync(retentionFile, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
+      const previous = localRead(retentionFile);
+      localWrite(retentionFile, JSON.stringify(settings, null, 2) + "\n");
       const imported = await runFly(flyBin, ["secrets", "import", "-a", app], `${RETENTION_AGE_VAR}="${settings.maxAgeDays}"\n${RETENTION_KEEP_VAR}="${settings.keepLatest}"\n`);
       if (!imported.ok) {
         restoreRetention(previous);
         return { status: 502, body: { error: "Fly rejected the update; the saved setting was not changed." } };
       }
       audit(`saved report retention (delete after ${settings.maxAgeDays} days, always keep newest ${settings.keepLatest} of each kind)`);
-      return { status: 200, body: currentRetention() };
+      return { status: 200, body: await currentRetention() };
     });
   const resetRetention = () =>
     serialized(async () => {
-      const previous = existsSync(retentionFile) ? readFileSync(retentionFile, "utf8") : undefined;
+      const previous = localRead(retentionFile);
       restoreRetention(undefined);
       if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, RETENTION_AGE_VAR, RETENTION_KEEP_VAR])).ok) {
         restoreRetention(previous);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
       audit("turned off automatic report deletion");
-      return { status: 200, body: currentRetention() };
+      return { status: 200, body: await currentRetention() };
     });
 
   const growVolume = body =>
@@ -492,8 +515,92 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     return flyHasPeople ? { status: 409, body: { error: OUT_OF_STEP } } : undefined;
   };
 
+  // ── server-side accounts (MCP_ADMIN_TOKEN set) ─────────────────────────────
+  // The server keeps the people list as hashes, so every admin computer sees the same list and no
+  // restart is needed. A token exists in plain text only in the answer to the create call.
+  const remote = Boolean(adminToken);
+  const callAdmin = async (method, path, body) => {
+    let res;
+    try {
+      res = await fetch(`${serverUrl}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${adminToken}`, ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new HttpError(502, "Could not reach the server. It may be stopped; open its health URL to wake it, then try again.");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) throw new HttpError(502, "The server refused MCP_ADMIN_TOKEN. Check it matches the secret set on Fly.");
+    if (res.status === 404 && !data.error) throw new HttpError(502, "The server has no account endpoints. Deploy a version that supports them and set MCP_ADMIN_TOKEN.");
+    return { status: res.status, data };
+  };
+  const callServer = (method, path, body) => callAdmin(method, `/admin/accounts${path}`, body);
+  // What the running server uses right now, plus which of those a Fly secret sets (names only).
+  const SETTING_NAMES = [ALLOW_VAR, DENY_VAR, RATE_VAR, AUTH_FAIL_VAR, RETENTION_AGE_VAR, RETENTION_KEEP_VAR];
+  const remoteState = async () => {
+    const [{ status, data }, listed] = await Promise.all([callAdmin("GET", "/admin/settings"), runFly(flyBin, ["secrets", "list", "-a", app])]);
+    if (status !== 200 || !data.settings) throw new HttpError(502, "The server did not report its settings. Deploy a version that supports this and try again.");
+    if (!listed.ok) throw new HttpError(502, "Could not read the secret names from Fly.");
+    const names = new Set(listed.out.replace(ANSI_CODES, "").split("\n").map(line => line.trim().split(/\s+/)[0]));
+    return { settings: data.settings, overridden: name => names.has(name) };
+  };
+  const toPatterns = value => String(value ?? "").split(",").map(v => v.trim()).filter(v => v && v !== "*" && v !== NO_MATCH);
+  const wholeOr = (value, fallback) => (typeof value === "string" && /^\d+$/.test(value) ? Number(value) : fallback);
+  const remoteTools = async () => {
+    const { settings, overridden } = await remoteState();
+    return { allow: toPatterns(settings[ALLOW_VAR]), deny: toPatterns(settings[DENY_VAR]), source: overridden(ALLOW_VAR) || overridden(DENY_VAR) ? "saved" : "fly.toml", defaults: readTomlDefaults(flyToml) };
+  };
+  const remoteLimits = async () => {
+    const { settings, overridden } = await remoteState();
+    return { rate: wholeOr(settings[RATE_VAR], DEFAULT_RATE), authFail: wholeOr(settings[AUTH_FAIL_VAR], DEFAULT_AUTH_FAIL), source: overridden(RATE_VAR) || overridden(AUTH_FAIL_VAR) ? "saved" : "defaults", concurrency: readConcurrency(flyToml), defaults: { rate: DEFAULT_RATE, authFail: DEFAULT_AUTH_FAIL } };
+  };
+  const remoteRetention = async () => {
+    const { settings, overridden } = await remoteState();
+    return { maxAgeDays: wholeOr(settings[RETENTION_AGE_VAR], 0), keepLatest: wholeOr(settings[RETENTION_KEEP_VAR], DEFAULT_KEEP_LATEST), source: overridden(RETENTION_AGE_VAR) || overridden(RETENTION_KEEP_VAR) ? "saved" : "defaults", defaults: { maxAgeDays: 0, keepLatest: DEFAULT_KEEP_LATEST }, max: { maxAgeDays: MAX_RETENTION_DAYS, keepLatest: MAX_KEEP_LATEST } };
+  };
+  const currentTools = async () => (remote ? remoteTools() : localTools());
+  const currentLimits = async () => (remote ? remoteLimits() : localLimits());
+  const currentRetention = async () => (remote ? remoteRetention() : localRetention());
+  const remoteNames = async () => (await callServer("GET", "")).data.accounts?.map(a => a.name) ?? [];
+  const remoteAdd = async name => {
+    if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
+    const { status, data } = await callServer("POST", "", { name });
+    if (status !== 201) return { status: status === 400 ? 409 : 502, body: { error: data.error ?? "The server refused the new account." } };
+    audit(`created token for "${name}"`);
+    return { status: 201, body: connect({ name, token: data.token }) };
+  };
+  const remoteRemove = async name => {
+    if (!NAME_PATTERN.test(name)) return { status: 400, body: { error: "Invalid name." } };
+    const { status, data } = await callServer("DELETE", `/${encodeURIComponent(name)}`);
+    if (status === 404) return { status: 404, body: { error: `No such user "${name}".` } };
+    if (status !== 200) return { status: 502, body: { error: data.error ?? "The server refused the revoke." } };
+    audit(`revoked token for "${name}"`);
+    return { status: 200, body: { removed: name } };
+  };
+  // A lost token cannot be shown again, so the server swaps in a new one in a single saved update (and
+  // ends the old sessions). A delete followed by a create could leave the person with no account if the
+  // server stopped between the two calls.
+  const remoteReset = name =>
+    serialized(async () => {
+      if (!NAME_PATTERN.test(name)) return { status: 400, body: { error: "Invalid name." } };
+      const { status, data } = await callServer("POST", `/${encodeURIComponent(name)}/reset`);
+      if (status === 404) return { status: 404, body: { error: `No such user "${name}".` } };
+      if (status !== 200) return { status: 502, body: { error: data.error ?? "The server refused the reset." } };
+      audit(`reset token for "${name}"`);
+      return { status: 201, body: connect({ name, token: data.token }) };
+    });
+
+  // Without MCP_ADMIN_TOKEN this page can only edit the MCP_HTTP_TOKENS secret. A server that has started
+  // once keeps its people in its own list and ignores that secret, so a removal would be reported as done
+  // while the person could still connect. Refuse, unless the operator says the server has never started.
+  const LEGACY_REFUSED = { status: 409, body: { error: "Without MCP_ADMIN_TOKEN this page edits only MCP_HTTP_TOKENS, which a server that has started once ignores, so a removed person could keep access. Set MCP_ADMIN_TOKEN and manage people on the server. Only before the server's first start can you set FLY_USERS_LEGACY=1." } };
+
   const addUser = name =>
     serialized(async () => {
+      if (remote) return remoteAdd(name);
+      if (!legacyPeople) return LEGACY_REFUSED;
       if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
       const before = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(before);
@@ -512,6 +619,8 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
 
   const removeUser = name =>
     serialized(async () => {
+      if (remote) return remoteRemove(name);
+      if (!legacyPeople) return LEGACY_REFUSED;
       if (!NAME_PATTERN.test(name)) return { status: 400, body: { error: "Invalid name." } };
       const before = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(before);
@@ -527,7 +636,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       return { status: 200, body: { removed: name } };
     });
 
-  const currentTools = () => {
+  const localTools = () => {
     const defaults = readTomlDefaults(flyToml);
     if (!existsSync(toolLists)) return { allow: defaults.allow, deny: defaults.deny, source: "fly.toml", defaults };
     const saved = JSON.parse(readFileSync(toolLists, "utf8"));
@@ -535,11 +644,8 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   };
 
   const restoreTools = previous => {
-    if (previous === undefined) {
-      if (existsSync(toolLists)) unlinkSync(toolLists);
-    } else {
-      writeFileSync(toolLists, previous, { mode: 0o600 });
-    }
+    if (previous === undefined) localRemove(toolLists);
+    else localWrite(toolLists, previous);
   };
 
   // Secrets override fly.toml [env] (documented by Fly), so saved lists are applied as secrets.
@@ -547,7 +653,9 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     const defaults = readTomlDefaults(flyToml);
     const imports = [];
     const unsets = [];
-    if (lists.allow.length) imports.push(`${ALLOW_VAR}="${lists.allow.join(",")}"`); else unsets.push(ALLOW_VAR);
+    if (lists.allow.length) imports.push(`${ALLOW_VAR}="${lists.allow.join(",")}"`);
+    else if (defaults.allow.length) imports.push(`${ALLOW_VAR}="*"`); // an empty allow list means "everything", but unsetting would bring the fly.toml default back
+    else unsets.push(ALLOW_VAR);
     if (lists.deny.length) imports.push(`${DENY_VAR}="${lists.deny.join(",")}"`);
     else if (defaults.deny.length) imports.push(`${DENY_VAR}="${NO_MATCH}"`);
     else unsets.push(DENY_VAR);
@@ -559,30 +667,29 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   const saveTools = body =>
     serialized(async () => {
       const lists = { allow: normalizePatterns(body.allow, "Allow list"), deny: normalizePatterns(body.deny, "Deny list") };
-      const previous = existsSync(toolLists) ? readFileSync(toolLists, "utf8") : undefined;
-      mkdirSync(dirname(toolLists), { recursive: true });
-      writeFileSync(toolLists, JSON.stringify(lists, null, 2) + "\n", { mode: 0o600 });
+      const previous = localRead(toolLists);
+      localWrite(toolLists, JSON.stringify(lists, null, 2) + "\n");
       if (!(await applyTools(lists))) {
         restoreTools(previous);
         return { status: 502, body: { error: "Fly rejected the update; the saved lists were not changed. Fly may be partly updated: save again to retry." } };
       }
       audit(`saved tool lists (allow ${lists.allow.length}, deny ${lists.deny.length})`);
-      return { status: 200, body: currentTools() };
+      return { status: 200, body: await currentTools() };
     });
 
   const resetTools = () =>
     serialized(async () => {
-      const previous = existsSync(toolLists) ? readFileSync(toolLists, "utf8") : undefined;
+      const previous = localRead(toolLists);
       restoreTools(undefined);
       if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, ALLOW_VAR, DENY_VAR])).ok) {
         restoreTools(previous);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
       audit("reset tool lists to the fly.toml defaults");
-      return { status: 200, body: currentTools() };
+      return { status: 200, body: await currentTools() };
     });
 
-  const currentLimits = () => {
+  const localLimits = () => {
     const concurrency = readConcurrency(flyToml);
     const base = { concurrency, defaults: { rate: DEFAULT_RATE, authFail: DEFAULT_AUTH_FAIL } };
     if (!existsSync(limitsFile)) return { rate: DEFAULT_RATE, authFail: DEFAULT_AUTH_FAIL, source: "defaults", ...base };
@@ -591,38 +698,34 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
   };
 
   const restoreLimits = previous => {
-    if (previous === undefined) {
-      if (existsSync(limitsFile)) unlinkSync(limitsFile);
-    } else {
-      writeFileSync(limitsFile, previous, { mode: 0o600 });
-    }
+    if (previous === undefined) localRemove(limitsFile);
+    else localWrite(limitsFile, previous);
   };
 
   const saveLimits = body =>
     serialized(async () => {
       const limits = { rate: wholeNumber(body.rate, "Requests per minute"), authFail: wholeNumber(body.authFail, "Failed sign-ins per minute") };
-      const previous = existsSync(limitsFile) ? readFileSync(limitsFile, "utf8") : undefined;
-      mkdirSync(dirname(limitsFile), { recursive: true });
-      writeFileSync(limitsFile, JSON.stringify(limits, null, 2) + "\n", { mode: 0o600 });
+      const previous = localRead(limitsFile);
+      localWrite(limitsFile, JSON.stringify(limits, null, 2) + "\n");
       const imported = await runFly(flyBin, ["secrets", "import", "-a", app], `${RATE_VAR}="${limits.rate}"\n${AUTH_FAIL_VAR}="${limits.authFail}"\n`);
       if (!imported.ok) {
         restoreLimits(previous);
         return { status: 502, body: { error: "Fly rejected the update; the saved limits were not changed." } };
       }
       audit(`saved limits (rate ${limits.rate}/min, failed sign-ins ${limits.authFail}/min)`);
-      return { status: 200, body: currentLimits() };
+      return { status: 200, body: await currentLimits() };
     });
 
   const resetLimits = () =>
     serialized(async () => {
-      const previous = existsSync(limitsFile) ? readFileSync(limitsFile, "utf8") : undefined;
+      const previous = localRead(limitsFile);
       restoreLimits(undefined);
       if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, RATE_VAR, AUTH_FAIL_VAR])).ok) {
         restoreLimits(previous);
         return { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
       }
       audit("reset limits to the defaults");
-      return { status: 200, body: currentLimits() };
+      return { status: 200, body: await currentLimits() };
     });
 
   // Write-only: the key is checked, sent to Fly over stdin, and forgotten. It is never stored,
@@ -646,6 +749,30 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
 
   async function api(req, url) {
     const path = url.pathname;
+    if (remote && req.method === "GET" && path === "/api/status") {
+      return { status: 200, body: { app, users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false } };
+    }
+    if (remote && req.method === "GET" && path === "/api/users") return { status: 200, body: { users: await remoteNames() } };
+    if (remote && path === "/api/accounts/export" && req.method === "GET") {
+      const { status, data } = await callServer("GET", "/export");
+      if (status !== 200) return { status: 502, body: { error: data.error ?? "The server refused the export." } };
+      audit("exported the people list (hashes only)");
+      return { status: 200, body: data };
+    }
+    if (remote && path === "/api/accounts/import" && req.method === "POST") {
+      const { status, data } = await callServer("POST", "/import", await readBody(req, IMPORT_BODY_BYTES));
+      if (status !== 200) return { status: 400, body: { error: data.error ?? "The server refused the import." } };
+      audit(`imported people: ${data.added.length} added, ${data.skipped.length} already present`);
+      return { status: 200, body: data };
+    }
+    if (remote && path.startsWith("/api/users-file")) return { status: 404, body: { error: "The server keeps the people list; there is no local file." } };
+    const resetMatch = /^\/api\/users\/([^/]+)\/reset$/.exec(path);
+    if (resetMatch && req.method === "POST") {
+      if (!remote) return { status: 404, body: { error: "Not found." } };
+      let name;
+      try { name = decodeURIComponent(resetMatch[1]); } catch { return { status: 400, body: { error: "Invalid name." } }; }
+      return remoteReset(name);
+    }
     if (req.method === "GET" && path === "/api/status") {
       const entries = readRegistry(registryPath);
       const unsafe = await checkListMatchesFly(entries);
@@ -676,18 +803,18 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
     if (path === "/api/storage/files" && req.method === "GET") return folderFiles(url);
     if (path === "/api/storage/file" && req.method === "GET") return downloadFile(url);
     if (path === "/api/retention") {
-      if (req.method === "GET") return { status: 200, body: currentRetention() };
+      if (req.method === "GET") return { status: 200, body: await currentRetention() };
       if (req.method === "PUT") return saveRetention(await readBody(req));
       if (req.method === "DELETE") return resetRetention();
     }
     if (path === "/api/storage/grow" && req.method === "POST") return growVolume(await readBody(req));
     if (path === "/api/limits") {
-      if (req.method === "GET") return { status: 200, body: currentLimits() };
+      if (req.method === "GET") return { status: 200, body: await currentLimits() };
       if (req.method === "PUT") return saveLimits(await readBody(req));
       if (req.method === "DELETE") return resetLimits();
     }
     if (path === "/api/tools") {
-      if (req.method === "GET") return { status: 200, body: currentTools() };
+      if (req.method === "GET") return { status: 200, body: await currentTools() };
       if (req.method === "PUT") return saveTools(await readBody(req));
       if (req.method === "DELETE") return resetTools();
     }
@@ -700,6 +827,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       } catch {
         return { status: 400, body: { error: "Invalid name." } };
       }
+      if (remote && req.method === "GET") return { status: 410, body: { error: "A token is shown only once, when it is created. Use Reset token to give this person a new one." } };
       if (req.method === "GET") {
         const entry = NAME_PATTERN.test(name) ? readRegistry(registryPath).find(e => e.name === name) : undefined;
         if (!entry) return { status: 404, body: { error: `No such user "${name}".` } };
@@ -759,7 +887,7 @@ export function createAdminServer({ app, flyBin = "fly", registry, toolLists = j
       if (req.method !== "GET") {
         const origin = req.headers.origin;
         if (origin && !hosts.some(h => origin === `http://${h}`)) return send(403, { error: "Cross-origin request refused." });
-        if ((req.method === "POST" || req.method === "PUT") && !String(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "Content-Type must be application/json." });
+        if ((req.method === "POST" || req.method === "PUT") && String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return send(415, { error: "Content-Type must be application/json." });
       }
       if (isExchange) {
         const exchanged = await exchange(req);
@@ -819,8 +947,9 @@ async function main() {
     process.exit(1);
   }
   const settingsFile = resolve(process.env.FLY_ADMIN_SETTINGS_FILE ?? join("reports", "fly-admin-settings.json"));
-  const usersFile = resolveUsersFile({ flag: args.usersFile, env: process.env.FLY_USERS_FILE, settingsFile });
-  const unsafeLocation = usersFileProblem(usersFile);
+  const adminToken = process.env.MCP_ADMIN_TOKEN || undefined;
+  const usersFile = adminToken ? "" : resolveUsersFile({ flag: args.usersFile, env: process.env.FLY_USERS_FILE, settingsFile });
+  const unsafeLocation = adminToken ? undefined : usersFileProblem(usersFile);
   if (unsafeLocation) {
     console.error(`${usersFile}: ${unsafeLocation}`);
     process.exit(1);
@@ -828,11 +957,13 @@ async function main() {
   const key = randomBytes(24).toString("hex");
   const bootstrapCode = randomBytes(24).toString("hex");
   const bootstrapPin = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  const idleMs = Number(process.env.ADMIN_UI_IDLE_MINUTES ?? 30) * 60 * 1000;
+  const idleMinutes = Number(process.env.ADMIN_UI_IDLE_MINUTES);
+  const idleMs = (Number.isFinite(idleMinutes) && idleMinutes > 0 ? idleMinutes : 30) * 60 * 1000;
   const admin = createAdminServer({
     app,
     flyBin,
     registry: usersFile,
+    adminToken,
     settingsFile,
     toolLists: resolve(process.env.FLY_TOOL_LISTS_FILE ?? join("reports", "fly-tool-lists.json")),
     limitsFile: resolve(process.env.FLY_LIMITS_FILE ?? join("reports", "fly-limits.json")),
@@ -862,7 +993,7 @@ async function main() {
   }
   const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
   console.log(`Admin UI for ${app}: ${url}`);
-  console.log(`People list file: ${usersFile}`);
+  console.log(adminToken ? `People list: kept on the server (https://${app}.fly.dev/admin/accounts)` : `People list file: ${usersFile}`);
   console.log(`PIN: ${bootstrapPin}   (the page asks for it; three wrong tries burn the link)`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
   if (!args.noOpen) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});

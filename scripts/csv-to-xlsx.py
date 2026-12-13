@@ -15,6 +15,7 @@ import zipfile
 from xml.sax.saxutils import escape
 
 NUMERIC = re.compile(r"^-?\d+(\.\d+)?$")
+ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def col_ref(idx: int) -> str:
@@ -29,9 +30,11 @@ def col_ref(idx: int) -> str:
 
 def cell_xml(value: str, ref: str) -> str:
     # Treat genuine numbers as numeric cells; keep leading-zero / id-like strings as text.
-    if NUMERIC.match(value) and not (len(value) > 1 and value[0] == "0" and value[1] != "."):
+    # Excel keeps 15 significant digits: longer digit strings (ICCID, IMEI-like ids) must stay text.
+    if NUMERIC.match(value) and len(value.lstrip("-").replace(".", "")) <= 15 and not (len(value) > 1 and value[0] == "0" and value[1] != "."):
         return f'<c r="{ref}"><v>{value}</v></c>'
-    return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+    clean = ILLEGAL_XML.sub("", value)  # control characters make the whole workbook unreadable
+    return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(clean)}</t></is></c>'
 
 
 def sheet_xml(rows):

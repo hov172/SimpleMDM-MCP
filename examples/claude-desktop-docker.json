@@ -1,0 +1,22 @@
+{
+  "_comment": "Claude Desktop + Docker. Writes are OFF: the -e flag overrides SIMPLEMDM_ALLOW_WRITES in .env. To enable writes (SimpleMDM), change false to true and restart Claude Desktop; high/critical writes then still need dry_run + confirm token. The image tag below is the release this file was written for; change it to the one you built.",
+  "mcpServers": {
+    "simplemdm": {
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "--env-file",
+        "/absolute/path/to/SimpleMDM-MCP/.env",
+        "-v",
+        "/absolute/path/to/SimpleMDM-MCP/reports:/app/reports",
+        "-v",
+        "/absolute/path/to/SimpleMDM-MCP/audit_log:/app/audit_log",
+        "-e",
+        "SIMPLEMDM_ALLOW_WRITES=false",
+        "simplemdm-mcp:0.39.0"
+      ]
+    }
+  }
+}

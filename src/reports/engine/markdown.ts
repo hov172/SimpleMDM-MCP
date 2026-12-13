@@ -3,7 +3,10 @@ import type { DocBlock, ReportDocument } from "./document.js";
 
 // Pipes in cell values (e.g. a device named "Loaner | Library iPad") would split
 // the md table row into extra columns; escape them like the domain renderers do.
-const mdEsc = (v: unknown): string => String(v ?? "").replace(/\|/g, "\\|");
+// Also neutralise raw HTML (<), link and image syntax ([ ] and backticks) and line breaks: names come from end users and the
+// markdown is rendered by pandoc into HTML/PDF/DOCX.
+export const mdEsc = (v: unknown): string =>
+  String(v ?? "").replace(/\r?\n/g, " ").replace(/[|<\[\]]/g, "\\$&");
 
 function mdTable(columns: Column[], rows: Row[]): string {
   const head = `| ${columns.map((c) => c.header).join(" | ")} |\n| ${columns.map(() => "---").join(" | ")} |`;

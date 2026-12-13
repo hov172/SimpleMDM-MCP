@@ -291,3 +291,11 @@ test("get_compliance_violators' array-valued {failures} field is joined with ', 
   const body = JSON.parse(call.body);
   assert.match(body.findings[0].message, /passcode_not_compliant, filevault_off/);
 });
+
+test("a call with arguments publishes under its own source, so it cannot resolve the unfiltered findings", async () => {
+  resetEnv({ MUNKIREPORT_ENABLED: "true", MCP_PUBLISH_MODE: "auto" });
+  rich.length = 0;
+  await afterToolCall("get_stale_devices", STALE_DEVICES_RESULT, () => {}, { days: 90 });
+  const body = JSON.parse(rich.find((c) => c.url.includes("ingest_mcp_findings")).body);
+  assert.match(body.source, /^mcp_auto_get_stale_devices_[0-9a-f]{8}$/);
+});

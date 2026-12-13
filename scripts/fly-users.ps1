@@ -14,7 +14,11 @@
     .\scripts\fly-users.ps1 list           # names only
     .\scripts\fly-users.ps1 apply          # push the registry to Fly again
 
-  Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path).
+  Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path). add/remove/apply need FLY_USERS_LEGACY=1.
+
+  NOT for any server that has started once on 0.42.0 or later (it keeps its own people list): add and remove
+  here change only MCP_HTTP_TOKENS, which the server ignores after its first start, so remove does not
+  revoke anyone. Use the admin page or /admin/accounts instead (docs/fly-deploy.md).
 #>
 [CmdletBinding()]
 param(
@@ -34,6 +38,9 @@ function Require-Name { if ($Name -notmatch '^[A-Za-z0-9_-]{1,32}$') { Fail 'Nam
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path (Get-Location) $Registry)) | Out-Null
 if (-not (Test-Path $Registry)) { New-Item -ItemType File -Path $Registry | Out-Null }
+# The registry holds every user's bearer token: owner-only, like fly-setup.ps1 does for its token file.
+$RegFull = if ([IO.Path]::IsPathRooted($Registry)) { $Registry } else { Join-Path (Get-Location) $Registry }
+if ($env:OS -eq 'Windows_NT') { & icacls $RegFull /inheritance:r /grant:r "${env:USERNAME}:(R,W)" *> $null } else { & chmod 600 $RegFull }
 
 function Get-Entries { @(Get-Content -Path $Registry | Where-Object { $_ -match ':' }) }
 function Get-Token([string]$Who) {
@@ -65,6 +72,15 @@ function Show-Connect([string]$Who) {
   Write-Host "  claude mcp add --scope user --transport http simplemdm-fly https://$App.fly.dev/mcp --header `"Authorization: Bearer $token`""
 }
 
+if ($Command -in 'add', 'remove', 'apply') {
+  # This script only edits MCP_HTTP_TOKENS, which a server on 0.42.0 or later copies into its own people
+  # list once, on its first start, and ignores afterwards. It cannot see that list, so refuse unless asked.
+  if ($env:FLY_USERS_LEGACY -ne '1') {
+    Write-Host 'Refusing: this script cannot add or revoke anyone on a server that has already started on 0.42.0 or later (it keeps its own people list). Use the admin page or /admin/accounts (docs/fly-deploy.md). Only for the very first deploy, before the server has ever started, set FLY_USERS_LEGACY=1.' -ForegroundColor Red
+    exit 1
+  }
+  Write-Host 'Note: FLY_USERS_LEGACY=1. This edits MCP_HTTP_TOKENS only; a server that has started once ignores it.' -ForegroundColor Yellow
+}
 switch ($Command) {
   'add' {
     Require-Name
@@ -72,7 +88,7 @@ switch ($Command) {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $token = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
-    Add-Content -Path $Registry -Value "${Name}:$token"
+    [IO.File]::AppendAllText($RegFull, "${Name}:$token`n")
     Apply-Registry
     Show-Connect $Name
   }
@@ -85,9 +101,9 @@ switch ($Command) {
     Require-Name
     if (-not (Get-Token $Name)) { Fail "No such user `"$Name`"." }
     $kept = @(Get-Entries | Where-Object { -not $_.StartsWith("${Name}:") })
-    Set-Content -Path $Registry -Value $kept
+    [IO.File]::WriteAllText($RegFull, (($kept | ForEach-Object { "$_`n" }) -join ''))
     Apply-Registry
-    Write-Host "`"$Name`" revoked."
+    Write-Host "`"$Name`" removed from MCP_HTTP_TOKENS. This does NOT revoke access on a server that has started once: use the admin page."
   }
   'list' { Get-Entries | ForEach-Object { $_.Split(':')[0] } }
   'apply' { Apply-Registry }

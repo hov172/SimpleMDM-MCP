@@ -46,7 +46,7 @@ Status legend per tool: `[shipped]` `[rejected]` `[deferred]`.
 | `get_battery_health_report` | `[shipped]` | Cycle-count / max-capacity flags require fields most tenants don't populate; falls back to level only. |
 | `get_network_summary` | `[shipped]` | Carrier / Wi-Fi / IP rollup. |
 | `get_user_attribution(custom_attribute_name)` | `[shipped]` | Reads a custom attribute holding the primary user. |
-| `get_os_eligibility` | `[shipped]` | Static model→max-macOS table (last updated 2026-04, macOS 26 Tahoe). Override via `MAC_OS_ELIGIBILITY_OVERRIDE` env var. |
+| `get_os_eligibility` | `[shipped]` | Static model→max-macOS table (last updated 2026-12, macOS 27). Override via `MAC_OS_ELIGIBILITY_OVERRIDE` env var. |
 | `get_inactive_assignment_groups` | `[shipped]` | Groups with 0 devices. |
 | `get_orphaned_profiles` | `[shipped]` | Profiles not in any assignment group. |
 | `get_orphaned_apps` | `[shipped]` | Catalog apps not in any assignment group. |
@@ -75,7 +75,7 @@ Status legend per tool: `[shipped]` `[rejected]` `[deferred]`.
 | Generic count/sum tools | `[deferred]` | Already covered by `get_fleet_summary` / `get_security_posture`. |
 | `export_to_csv` | `[superseded]` | Shipped via the unified report engine instead (`run_inventory_report` CSVs, `report-table.csv`/`.xlsx`). |
 | `ai_recommend_*` tools | `[deferred]` | That's what MCP **prompts** are for. |
-| `get_audit_log` | `[shipped]` | The `/logs` feed is exposed: `list_logs` / `get_log` plus the full `run_device_logs_audit` forensic report. |
+| `list_logs` / `get_log` | `[shipped]` | The `/logs` feed is exposed as `list_logs` / `get_log`, plus the full `run_device_logs_audit` forensic report. |
 | `get_random_device` / test utilities | `[deferred]` | Clutters the catalog. |
 
 ---
@@ -140,7 +140,7 @@ When adding a new tool, consider whether an empty/null result could be misinterp
 
 ## Testing strategy
 
-The report engine now has a **golden-fixture parity suite** (`test/golden/` + `golden-parity.test.mjs`) plus ~79 test files covering tool dispatch with mocked fetch, cache invalidation coverage, schema helpers, and the MCP stdio smoke test; `npm test` (build + full suite) is the gate. Live-tenant analytics remain exercised only against real tenants by design.
+The report engine now has a **golden-fixture parity suite** (`test/golden/` + `golden-parity.test.mjs`) plus 92 `*.test.mjs` test files covering tool dispatch with mocked fetch, cache invalidation coverage, schema helpers, and the MCP stdio smoke test; `npm test` (build + full suite) is the gate. Live-tenant analytics remain exercised only against real tenants by design.
 
 Until that changes, the validation contract is:
 

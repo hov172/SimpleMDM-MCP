@@ -53,8 +53,9 @@ that is done in the browser at `https://fly.io/dashboard/<org>/billing`.
 After it finishes:
 
 1. **Connect your clients:** see "Connect your clients" below.
-2. **Give each person their own token:** `FLY_APP=<app> scripts/fly-users.sh add <name>`
-   (PowerShell: `$env:FLY_APP='<app>'; .\scripts\fly-users.ps1 add <name>`).
+2. **Give each person their own token:** the setup script also created `MCP_ADMIN_TOKEN` (saved to
+   `reports/fly-<app>-admin-token.txt`). Run the admin page with it, add people on the People card, then
+   `fly secrets unset -a <app> MCP_HTTP_TOKEN` to retire the shared token (see Server-side accounts below).
 3. **Add a spend alert** (whole dollars, minimum $1): `fly billing alert set 5 -o <org>`.
 
 ### B. Manual, step by step
@@ -100,10 +101,11 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
 - `GET /healthz` returns `ok` with no auth (used by Fly health checks).
 - **Tokens:** set `MCP_HTTP_TOKEN` (one shared token) and/or `MCP_HTTP_TOKENS`
   (`name:token,name:token`, one per person). Every token must be at least 32 characters
-  or the server refuses to start. Names are letters, digits, `-` and `_` (max 32).
-- **Many people at once.** Each client gets its own independent MCP session (up to 25).
-  A session belongs to the token that opened it, and idle sessions expire after 30 minutes.
-  Logs show the token *name* when a session opens (never the token).
+  or the server refuses to start. Names are letters, digits, `-` and `_` (max 32); `default` is reserved for the shared token.
+- **Server-side accounts:** the server keeps the people list on the volume as token hashes (`reports/.accounts.json`, override with `MCP_ACCOUNTS_FILE`; the file must be named `.accounts.json` or live outside `reports/`, because the report tools only hide that exact name). `MCP_HTTP_TOKENS` is copied in once, and only when you ask: on a start with no account file, set `MCP_ADOPT_TOKENS=1` (then unset it and `MCP_HTTP_TOKENS`). Without that flag the server refuses to start in that state, because a replaced volume looks the same as a first start and would bring back anyone revoked since. Once the file exists, `MCP_HTTP_TOKENS` is ignored: editing it later, including `fly-users.sh add/remove/apply`, neither adds nor revokes anyone. To manage people after that first start, set `MCP_ADMIN_TOKEN` and use the admin page or `/admin/accounts`. See "Server-side accounts" below.
+- **Many people at once.** Each client gets its own independent MCP session (up to 25 in total, 8 per token, so one token cannot fill every slot).
+  A session belongs to the token that opened it, and idle sessions expire after about 30 idle minutes (checked every 5 minutes).
+  Logs show the token *name*, the client address and User-Agent when a session opens (never the token).
 - Request bodies over 4 MiB get `413`; invalid JSON gets `400`. Every response carries
   `Strict-Transport-Security` and `X-Content-Type-Options: nosniff`.
 
@@ -125,13 +127,14 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
   `429` with `Retry-After`, and a valid token is never throttled by other people's failures.
   `fly.toml` also caps concurrent requests per machine (soft 20, hard 25).
 - Every tool call is logged as `[http] tool call: <tool> by "<token name>"` (no arguments,
-  no tokens). View with `fly logs -a <your-app>`.
+  no tokens). View with `fly logs -a <your-app>`. That is a short live buffer, not an archive: ship logs to your own sink if you must keep them.
+  The write audit log (`audit-YYYYMMDD.jsonl` under `audit_log/` on the volume, with the `caller` for remote calls) is never pruned automatically; to prune, list first with `fly ssh console -a <your-app> -C "find /app/reports/audit_log -name 'audit-*.jsonl' -mtime +365 -print"` and add `-delete` once the list is right.
 
 ## Prerequisites
 
 - A Fly.io account (`fly auth signup` or https://fly.io/app/sign-up). Fly may ask for a
   card or credit before the first deploy.
-- Your SimpleMDM API key (read-only recommended).
+- Your SimpleMDM API key (read-only recommended: every SimpleMDM write tool then answers `403`, by design the second lock; reads work for the permission domains the key covers, listed in [`tools.md`](tools.md). Leave Device Secrets off).
 - This repo checked out locally.
 
 ## 1. Install flyctl
@@ -139,8 +142,8 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
 **macOS / Linux:**
 
 ```bash
-curl -L https://fly.io/install.sh | sh
-export PATH="$HOME/.fly/bin:$PATH"   # add to ~/.zshrc (macOS) or ~/.bashrc (Linux) to keep it
+brew install flyctl          # macOS; on Linux see https://fly.io/docs/flyctl/install/ (download and read the installer before running it)
+export PATH="$HOME/.fly/bin:$PATH"   # only if you used the install script rather than brew; add to ~/.zshrc or ~/.bashrc to keep it
 fly version
 ```
 
@@ -194,7 +197,7 @@ primary_region = "iad"        # pick the region nearest you: fly platform region
     type = "requests"
     soft_limit = 20
     hard_limit = 25
-  # ...plus a /healthz [[http_service.checks]] block and a shared-cpu-1x / 512mb [[vm]]
+  # ...plus a /healthz [[http_service.checks]] block and a shared-cpu-1x / 1gb [[vm]]
 ```
 
 The snippet is abbreviated; keep the rest of the shipped file as is.
@@ -226,12 +229,12 @@ fly apps create <your-app> --org <org>
 Secrets live in Fly, never in `fly.toml` or git.
 
 ```bash
-TOKEN=$(openssl rand -hex 32)          # 64 chars
-echo "$TOKEN"                          # save this in a password manager NOW
-
-fly secrets set --stage -a <your-app> \
-  SIMPLEMDM_API_KEY="<your SimpleMDM key>" \
-  MCP_HTTP_TOKEN="$TOKEN"
+read -rs -p "SimpleMDM API key: " KEY; echo     # typed, not echoed, never in shell history
+TOKEN=$(openssl rand -hex 32)                    # 64 chars
+# Secrets go to Fly over stdin, so they never appear on a command line (ps) or in history.
+printf 'SIMPLEMDM_API_KEY="%s"\nMCP_HTTP_TOKEN="%s"\n' "$KEY" "$TOKEN" | fly secrets import --stage -a <your-app>
+unset KEY
+echo "$TOKEN"                                    # save this in a password manager NOW, then close the terminal
 ```
 
 **Windows (PowerShell):**
@@ -241,34 +244,30 @@ fly secrets set --stage -a <your-app> \
 $b = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
 $TOKEN = ($b | ForEach-Object { $_.ToString('x2') }) -join ''
-$TOKEN                                  # save this in a password manager NOW
-
-fly secrets set --stage -a <your-app> `
-  SIMPLEMDM_API_KEY="<your SimpleMDM key>" `
-  MCP_HTTP_TOKEN="$TOKEN"
+$Key = Read-Host "SimpleMDM API key" -AsSecureString
+$KeyPlain = [Net.NetworkCredential]::new("", $Key).Password
+"SIMPLEMDM_API_KEY=`"$KeyPlain`"`nMCP_HTTP_TOKEN=`"$TOKEN`"" | fly secrets import --stage -a <your-app>
+Remove-Variable KeyPlain
+$TOKEN                                  # save this in a password manager NOW, then close the terminal
 ```
 
 On Linux and macOS, `openssl rand -hex 32` (shown above) is all you need.
 
 **Per person tokens (recommended for more than one user).** Give everyone their own
-token so you can revoke one person without disturbing the rest:
+token so you can revoke one person without disturbing the rest. Set `MCP_ADMIN_TOKEN`
+(below) and create people on the admin page or with `POST /admin/accounts`: each token is
+generated for you and shown once. `MCP_HTTP_TOKENS` (`name:token,name:token`) only seeds the
+list on the very first start, and only with `MCP_ADOPT_TOKENS=1` set; after that the server's own list is the source of truth, so
+changing the secret, or running `scripts/fly-users.sh add/remove/apply`, does not add or
+revoke anyone. Revoke with the admin page or `DELETE /admin/accounts/<name>`.
 
-```bash
-fly secrets set -a <your-app> \
-  MCP_HTTP_TOKENS="alice:$(openssl rand -hex 32),bob:$(openssl rand -hex 32)"
-```
-
-That value is hidden by Fly, so generate and record each token yourself first (for
-example `openssl rand -hex 32` once per person, kept in a password manager). To revoke
-one person, set the secret again without their entry.
-
-**Easier: `scripts/fly-users.sh`.** It keeps the name/token list in a local, gitignored
+**Only before the server has ever started: `scripts/fly-users.sh`.** Once the server has started on 0.42.0 or later, `add`, `remove` and `apply` refuse to run (they would report success while the server ignores the change); set `FLY_USERS_LEGACY=1` to override that for a first deploy only, and also set `MCP_ADOPT_TOKENS=1` (`fly secrets set -a <app> MCP_ADOPT_TOKENS=1`) before that first start, or the server will refuse to start with `MCP_HTTP_TOKENS` set and no account file. It keeps the name/token list in a local, gitignored
 file (`reports/fly-users.txt`) and pushes it to Fly for you (bash; on Windows use
 `scripts/fly-users.ps1` with the same commands, or WSL / Git Bash). A fifth command, `apply`,
 pushes the registry to Fly again:
 
 ```bash
-export FLY_APP=<your-app>
+export FLY_APP=<your-app> FLY_USERS_LEGACY=1   # first deploy only; afterwards use the admin page
 scripts/fly-users.sh add alice      # creates the token, applies it, prints their connect command
 scripts/fly-users.sh list           # names only
 scripts/fly-users.sh show alice     # reprint alice's URL, token and command
@@ -284,8 +283,8 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 It listens on port 47300 by default (`ADMIN_UI_PORT` overrides; if 47300 is busy and you did not
 set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries it writes under
-`reports/`: `fly-users.txt`, `fly-tool-lists.json`, `fly-limits.json`, `fly-retention.json`,
-`fly-admin-settings.json` (override paths with `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`,
+`reports/`: `fly-users.txt` (local-file mode only; the server's own list is `.accounts.json` on the volume), `fly-tool-lists.json`, `fly-limits.json`, `fly-retention.json`,
+`fly-admin-settings.json` (the first three are used only without `MCP_ADMIN_TOKEN`; override paths with `FLY_USERS_FILE`, `FLY_TOOL_LISTS_FILE`,
 `FLY_LIMITS_FILE`, `FLY_RETENTION_FILE`, `FLY_ADMIN_SETTINGS_FILE`; `FLY_BIN` sets the `fly` program). Run it from the repo root so it
 finds `fly.toml` and the default `reports/` folder.
 
@@ -297,9 +296,9 @@ outside scripts and sets a strict Content-Security-Policy; secrets go to Fly ove
 rejects a change, nothing is saved; and it exits after 30 minutes idle
 (`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive, and the 10-second background re-check of the people list does not count, so an open tab does not keep it running). Every action (page opened, wrong PIN, create, reveal,
 revoke, people list file change, tool lists, limits, automatic deletion, folder delete, file download, volume grow, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
-and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off: the
+and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off of the local-file mode (no `MCP_ADMIN_TOKEN`): the
 people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can
-show a person's token again; only the future server-side admin (hashed tokens) avoids that. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
+show a person's token again. With `MCP_ADMIN_TOKEN` set the list lives on the server as hashes instead (see Server-side accounts below); once you have migrated, delete the local `reports/fly-users.txt`, since it holds live tokens in plain text. It can **replace** your SimpleMDM API key (for rotation) but never reads it back: the new key is
 checked against SimpleMDM, sent to Fly over stdin, and then forgotten. It is not stored, logged or
 shown, and the page has no way to display the current key.
 
@@ -319,16 +318,46 @@ folders owner-only. Do not put the file in a folder that syncs to the cloud (iCl
 OneDrive and similar): it holds live tokens in plain text, and the page cannot detect synced folders. `scripts/fly-users.sh` and `.ps1` do not read the saved choice, so set `FLY_USERS_FILE` for
 them if you use both.
 
-**Running the page from a second computer.** The people list (`reports/fly-users.txt`) exists only on
+**Server-side accounts (no local list).** Set a secret `MCP_ADMIN_TOKEN` (32+ random characters). Generate and store it without it touching the command line: `umask 077; openssl rand -hex 32 > reports/fly-<app>-admin-token.txt; printf 'MCP_ADMIN_TOKEN="%s"\n' "$(cat reports/fly-<app>-admin-token.txt)" | fly secrets import -a <app>` (`fly-setup` does this for you), then move the value into a password manager. The server then keeps the people list itself, on the volume, as hashes, so any admin computer sees the same list:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN" https://<app>.fly.dev/admin/accounts                         # list names
+curl -s -X POST -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' \
+     -d '{"name":"alice"}' https://<app>.fly.dev/admin/accounts                                          # returns the token once
+curl -s -X DELETE -H "Authorization: Bearer $ADMIN" https://<app>.fly.dev/admin/accounts/alice          # revoke and end sessions
+curl -s -X POST -H "Authorization: Bearer $ADMIN" https://<app>.fly.dev/admin/accounts/alice/reset    # new token, shown once; the old one stops at once
+```
+
+**The admin page uses these endpoints when `MCP_ADMIN_TOKEN` is set in the shell that starts it** (paste it with `read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN`, so it stays out of shell history, then `FLY_APP=<app> node scripts/admin-ui.mjs`). The people card then lists, adds and revokes through the server: no local file, no Fly restart, and the same list on every admin computer. A token is shown once, when created; **Reset token** revokes the person and creates a new one. The "People list file" card is hidden. Without `MCP_ADMIN_TOKEN` the page behaves as before.
+
+**Every setting follows the server.** With `MCP_ADMIN_TOKEN` set, the page no longer keeps its own copy of the tool allow and deny lists, request limits or automatic deletion. It reads what the running server is using now (`GET /admin/settings`, admin token only; it reports only those six values and never a key, token or login) and which of them a Fly secret sets. Any computer that opens the page sees the same values, and saving from one computer cannot be undone by a stale local file on another. The `reports/fly-tool-lists.json`, `fly-limits.json` and `fly-retention.json` files are neither read nor written in this mode. Saving still needs `fly` logged in to the same Fly account, and the app restarts when a setting is saved. The "Using fly.toml defaults" labels compare against the `fly.toml` in the checkout you run the page from, so keep that file current.
+
+**Export and import.** The admin page has an **Export and import people** card (also `GET /admin/accounts/export` and `POST /admin/accounts/import`, admin token only). An export holds names, token hashes and dates, never the tokens, and is signed with a key derived from `MCP_ADMIN_TOKEN`. Import adds people who are not on the server yet, so everyone keeps their token. It never overwrites an existing person, it refuses a file that was edited or made under a different admin token (use the same `MCP_ADMIN_TOKEN` when moving to a new app), and it saves nothing if any entry is invalid. Rotating `MCP_ADMIN_TOKEN` does not affect people or their tokens, but exports made before the rotation can no longer be imported: take a fresh export right after rotating. Unsetting `MCP_ADMIN_TOKEN` revokes nobody; accounts keep working but can no longer be managed (the `/admin` endpoints answer 404). Two things to know: an old export brings back anyone revoked since it was made, so import a recent one; and treat exports like a password file, since the hashes are what the server checks logins against. Make `MCP_ADMIN_TOKEN` long and random (`openssl rand -hex 32`).
+
+**Moving over from `MCP_HTTP_TOKENS`.** Deploy, set `MCP_ADMIN_TOKEN` and `MCP_ADOPT_TOKENS=1`, and let the app start once: it copies the named tokens into the account store (check the logs for `moved N account(s)`). Confirm people can still connect, then `fly secrets unset -a <app> MCP_ADOPT_TOKENS MCP_HTTP_TOKENS`. The copy happens only on a start with no account file, so anyone revoked later stays revoked. Names must be letters, digits, `-` and `_` (max 32), and `export` and `import` are reserved; the move stops before saving anything if a name cannot be kept. To retire the shared `MCP_HTTP_TOKEN` as well, first confirm `GET /admin/accounts` lists everyone and `MCP_ADMIN_TOKEN` is set (without accounts the app refuses to start with no token), then `fly secrets unset -a <app> MCP_HTTP_TOKEN` and delete `reports/fly-<app>-token.txt`.
+
+**Back up the list.** It lives on the volume as `.accounts.json`. Take a snapshot after changes you care about: `fly volumes snapshots create <volume-id> -a <app>` (list volumes with `fly volumes list -a <app>`). The volume also holds the reports (including `run_config_backup` output) and `audit_log`, so a snapshot is as sensitive as those files. Restoring one brings the list back as it was, including anyone revoked since **and the old token of anyone whose token was reset since** (a leaked token that you reset becomes valid again, and its replacement stops working). Keep clients out until you have reconciled (`fly scale count 0 -a <app>` before the restore, scale back afterwards): revoke again everyone removed since the snapshot and use **Reset token** for everyone reset since. If you do not have that history, reset every person's token. `fly volumes snapshots list <volume-id> -a <app>` shows what Fly keeps automatically, and `snapshot_retention` in the `[[mounts]]` block of `fly.toml` sets how long. A snapshot is not a substitute for an export (`GET /admin/accounts/export`), which you can keep anywhere.
+
+**If a token leaks.**
+
+1. Revoke it: the admin page, or `DELETE /admin/accounts/<name>` (that person's open sessions end at once). For the shared `MCP_HTTP_TOKEN`, `fly secrets unset -a <app> MCP_HTTP_TOKEN` (the restart ends every session).
+2. See what it did: `fly logs -a <app>` (lines with `by "<name>"`), and `get_write_audit_log` (the `caller` field) if writes were on.
+3. Restart the app (`fly apps restart <app>`). That ends every signed `/dl/` link, because the link key is regenerated at each start.
+4. If `MCP_ADMIN_TOKEN` leaked: rotate it first, then assume every per-person token may have been replaced. Anyone holding the old admin token could have deleted a person and created the same name again, which issues a new token under a familiar name that survives the rotation. Compare `GET /admin/accounts` (names and `created` dates) with a trusted earlier export: a recent `created` date on an old name is a replaced account. If you have no trusted record, use **Reset token** for everyone and send the new tokens through a password manager.
+5. If the SimpleMDM key may be exposed: rotate it at the source, then replace the Fly secret.
+
+A token cannot be shown again after creation; to rotate one use **Reset token** on the admin page or `POST /admin/accounts/<name>/reset`, which swaps the token in a single saved update (a lost reply is safe to retry). The server keeps at most 1,000 accounts. The shared `MCP_HTTP_TOKEN` still works beside these accounts. If the volume is ever replaced without `.accounts.json` while `MCP_HTTP_TOKENS` is still set, the server refuses to start and says so, instead of copying those names in again (which would bring back anyone you revoked since): restore the volume or import an export, and unset `MCP_HTTP_TOKENS`. It logs a warning at every start while the secret is still set. Without `MCP_ADMIN_TOKEN` the admin page refuses to add or remove people, because it could only edit `MCP_HTTP_TOKENS` and a started server ignores that; set `MCP_ADMIN_TOKEN`. `scripts/fly-users.sh` and `.ps1` edit only `MCP_HTTP_TOKENS`, so `add`, `remove` and `apply` refuse to run unless `FLY_USERS_LEGACY=1` is set (`list` and `show` still work); use the admin page instead.
+
+**Running the page from a second computer.** With `MCP_ADMIN_TOKEN` set, skip the copy steps below: the list is on the server, so a second computer needs only `fly auth login` for the same Fly account and the admin token. Without it, the people list (`reports/fly-users.txt`) exists only on
 the computer that manages it and is never committed. To use a second computer:
 
-1. Install Node.js 18 or newer and `flyctl` (see the sections above), then run `fly auth login`
+1. Install Node.js 22 or newer and `flyctl` (see the sections above), then run `fly auth login`
    with the same Fly account.
 2. Clone this repository.
 3. Copy `reports/fly-users.txt` from the first computer into the same folder, plus
    `reports/fly-tool-lists.json` and `reports/fly-limits.json` if they exist. Move them through a
    password manager or an encrypted transfer (the first file holds live tokens in plain text), then
-   run `chmod 600 reports/*`.
+   run `chmod 600 reports/fly-users.txt reports/fly-*.json` (not `reports/*`, which would also strip the folders' execute bit).
 4. Run `FLY_APP=<app> node scripts/admin-ui.mjs`, and check the people list matches the first
    computer before you change anything.
 
@@ -400,14 +429,17 @@ Then connect a real client and ask a question that calls SimpleMDM (see
 
 ## Configuration reference
 
-Set secrets with `fly secrets set` (they restart the app). Plain settings live in the `[env]`
+Set secrets with `fly secrets set` or, to keep values out of your shell history and `ps`, pipe them into `fly secrets import` as in step 6 (both restart the app). Plain settings live in the `[env]`
 block of `fly.toml` and take effect on the next `fly deploy`.
 
 | Setting | Where | Meaning |
 |---|---|---|
 | `SIMPLEMDM_API_KEY` | secret | Your SimpleMDM key. Use a read-only key. |
 | `MCP_HTTP_TOKEN` | secret | One shared bearer token (min 32 chars); appears in logs as `default`. |
-| `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Manage with `scripts/fly-users.sh` or `.ps1`. |
+| `MCP_ADOPT_TOKENS` | secret | `1` once, on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards. |
+| `MCP_HTTP_TOKENS` | secret | Per-person tokens, `name:token,name:token`. Copied into the server's account store on a start with no account file when `MCP_ADOPT_TOKENS=1`; names added later are ignored. Manage people with `MCP_ADMIN_TOKEN` (see Server-side accounts). Only older setups still manage this with `scripts/fly-users.sh` or `.ps1`. |
+| `MCP_ADMIN_TOKEN` | secret | Admin secret, 32+ chars. Enables the account and settings endpoints and the server-side people list. Guard it like the admin page. |
+| `MCP_ACCOUNTS_FILE` | secret or `fly.toml` | Where the server keeps its people list. Default `reports/.accounts.json` on the volume. |
 | `MCP_HTTP_RATE_LIMIT` | secret or `fly.toml` | Requests per minute per token, default 120, `0` = off. Over the limit gets `429` with `Retry-After`. Editable on the admin page. |
 | `MCP_HTTP_AUTH_FAIL_LIMIT` | secret or `fly.toml` | Wrong bearer attempts per minute per source address before more wrong attempts get `429`, default 10, `0` = off. A global budget of 10 times that also applies, because Fly does not document whether a client can forge `Fly-Client-IP`. A correct token is never throttled by failures. |
 | `MCP_HTTP_ALLOW_WRITES` | secret or `fly.toml` | Leave unset. Remote callers are read-only by default: write tools are hidden and refused. Set `true` only if you deliberately want bearer-token holders to reach the write tools (they still need `SIMPLEMDM_ALLOW_WRITES=true` and a write-capable SimpleMDM key). |
@@ -474,7 +506,7 @@ Folders you create or name yourself are never deleted.
 profile contents from `run_config_backup` (which can hold Wi-Fi passwords or certificates). Tool
 lists are app-wide, not per person: to keep a tool such as `run_config_backup` away from everyone, add it
 to the deny list on the admin page's tool lists card (or `SIMPLEMDM_TOOL_DENYLIST` in `fly.toml`). Giving
-only some people a tool would need a separate app.
+only some people a tool would need a separate app. Remote callers can also read `audit_log/` (the write audit trail) through `read_report_file`.
 
 ## Connect your clients
 
@@ -498,16 +530,17 @@ Then ask: "How many devices are enrolled in SimpleMDM?"
 | Logs | `fly logs -a <your-app>` |
 | Status | `fly status -a <your-app>` |
 | Redeploy after code change | `fly deploy -a <your-app> --ha=false` |
-| Rotate the bearer token | macOS/Linux: `fly secrets set MCP_HTTP_TOKEN=$(openssl rand -hex 32) -a <your-app>`. Windows: generate `$TOKEN` as in step 6, then `fly secrets set MCP_HTTP_TOKEN="$TOKEN" -a <your-app>`. Then give everyone the new token. |
-| Rotate the SimpleMDM key | `fly secrets set SIMPLEMDM_API_KEY=<new> -a <your-app>` |
+| Rotate the shared bearer token | `umask 077; openssl rand -hex 32 > new-token.txt; printf 'MCP_HTTP_TOKEN="%s"\n' "$(cat new-token.txt)" | fly secrets import -a <your-app>`. Windows: generate `$TOKEN` as in step 6 and pipe `MCP_HTTP_TOKEN="$TOKEN"` into `fly secrets import`. Give everyone the new token, move it into a password manager, then delete `new-token.txt`. People with their own accounts are not affected. |
+| Rotate the admin token | Generate a new value as in "Server-side accounts", import it as `MCP_ADMIN_TOKEN`, update `reports/fly-<app>-admin-token.txt` and sign in to the admin page with it. People keep working; take a fresh export, because older ones no longer import. |
+| Rotate the SimpleMDM key | The admin page's key card (write-only), or `read -rs K; printf 'SIMPLEMDM_API_KEY="%s"\n' "$K" | fly secrets import -a <your-app>; unset K` |
 | List secrets (names only) | `fly secrets list -a <your-app>` |
 | Take it offline | `fly scale count 0 -a <your-app>` |
 | Delete everything | `fly apps destroy <your-app>` |
 
 ## Troubleshooting
 
-- **Deploy fails or app crashes at start:** run `fly logs`. `MCP_HTTP_TOKEN must be at
-  least 32 characters` means the secret is missing or too short.
+- **Deploy fails or app crashes at start:** run `fly logs`. `Token "default" must be at
+  least 32 characters` means the `MCP_HTTP_TOKEN` secret is missing or too short.
 - **Health check failing:** the server must listen on `0.0.0.0:8080`. Don't override
   `PORT` unless you also change `internal_port`.
 - **401 on `/mcp`:** wrong or stale token, or the header isn't `Authorization: Bearer <token>`.
@@ -515,8 +548,13 @@ Then ask: "How many devices are enrolled in SimpleMDM?"
 - **429 "too many requests":** over the per-token rate limit or the wrong-token throttle. Wait for
   the `Retry-After` seconds; raise `MCP_HTTP_RATE_LIMIT` if real use needs more.
 - **403 "session belongs to another token":** a session id was reused with a different token.
-- **503 "too many active sessions":** the 25-session cap is full. Idle sessions expire after 30
-  minutes, or restart the app (`fly apps restart <your-app>`).
+- **503 "too many active sessions":** the 25-session cap is full. Idle sessions expire after about 30
+  idle minutes (checked every 5 minutes), or restart the app (`fly apps restart <your-app>`).
+- **429 "too many open sessions for this token":** one token may hold 8 open sessions (each client window or reconnect is one). Close unused clients and wait up to about 35 minutes for stale ones to expire, or ask the owner to revoke and re-create your account, which closes them all. A shared `MCP_HTTP_TOKEN` counts as one person for this limit, so several people on it hit the cap quickly: give everyone their own account.
 - **404 "unknown or expired session":** the session timed out or the server restarted. The
   client should reconnect (start a new session).
+- **The app stops at start with "account file is missing, but MCP_HTTP_TOKENS names ...":** the server will not guess whether this is a first start or a replaced volume. First start with accounts: `fly secrets set -a <app> MCP_ADOPT_TOKENS=1`, then unset it and `MCP_HTTP_TOKENS` once people can connect. Replaced volume: restore it or import an export, and unset `MCP_HTTP_TOKENS`.
+- **401 for someone added to `MCP_HTTP_TOKENS`:** after the first start the server ignores names that are not in its account store. Look in the logs for `names not in the account store are ignored`, then create them with the admin page or `POST /admin/accounts`.
+- **Admin page says "The server refused MCP_ADMIN_TOKEN":** the token in your shell does not match the Fly secret.
+- **Admin page says "The server has no account endpoints":** the deployed version is older than 0.42.0, or `MCP_ADMIN_TOKEN` is not set on Fly.
 - **SimpleMDM 401/403 in tool results:** the API key secret is wrong or lacks scope.

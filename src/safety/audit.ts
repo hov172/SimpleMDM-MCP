@@ -1,7 +1,8 @@
 // JSONL write-audit log. One line per write-tool invocation (plan, dry_run,
 // execute, blocked). Daily files (audit-YYYYMMDD.jsonl) keep retention a
 // simple delete-old-files operation. Logging must never block or fail a tool
-// call — writeAuditEntry degrades to a stderr warning on any error.
+// call — writeAuditEntry degrades to a stderr warning on any error and returns false;
+// the gate refuses high/critical writes it cannot record.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -18,30 +19,43 @@ export interface AuditEntry {
   args: Record<string, unknown>;
   args_hash: string;
   token_id?: string;
+  /** Account name of the remote caller; absent for local (stdio) calls. */
+  caller?: string;
   outcome: AuditOutcome;
   http_status?: number;
   error?: string;
   duration_ms?: number;
 }
 
-const SENSITIVE_KEY_FRAGMENTS = ["pin", "password", "passcode", "secret", "token", "key", "cookie", "auth"];
+const SENSITIVE_KEY_FRAGMENTS = ["password", "passcode", "secret", "token", "key", "cookie", "auth"];
+// "pin" only as a whole word (pin, wipe_pin), so keys like "mapping" or "shipping" are not hidden.
+const isSensitiveKey = (k: string): boolean => {
+  const lk = k.toLowerCase();
+  return /(^|[^a-z])pin([^a-z]|$)/.test(lk) || SENSITIVE_KEY_FRAGMENTS.some((f) => lk.includes(f));
+};
 
-export function redactArgs(args: Record<string, unknown>): Record<string, unknown> {
+// Redacts at every depth: secrets inside nested bodies (profile payloads and other nested bodies) must not reach the audit file.
+function redactValue(v: unknown, depth: number): unknown {
+  if (depth > 6 || v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => redactValue(x, depth + 1));
+  return redactArgs(v as Record<string, unknown>, depth + 1);
+}
+
+export function redactArgs(args: Record<string, unknown>, depth = 0): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(args)) {
-    const lk = k.toLowerCase();
-    out[k] = SENSITIVE_KEY_FRAGMENTS.some((f) => lk.includes(f)) ? "[REDACTED]" : v;
-  }
+  for (const [k, v] of Object.entries(args)) out[k] = isSensitiveKey(k) ? "[REDACTED]" : redactValue(v, depth);
   return out;
 }
 
-export function writeAuditEntry(dir: string, entry: AuditEntry): void {
+export function writeAuditEntry(dir: string, entry: AuditEntry): boolean {
   try {
     mkdirSync(dir, { recursive: true });
     const day = entry.ts.slice(0, 10).replace(/-/g, "");
     appendFileSync(join(dir, `audit-${day}.jsonl`), JSON.stringify(entry) + "\n");
+    return true;
   } catch (err) {
     console.error(`[write-audit] failed to write audit entry: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
   }
 }
 

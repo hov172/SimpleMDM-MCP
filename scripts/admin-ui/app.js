@@ -202,15 +202,22 @@
       const show = document.createElement("button");
       show.type = "button";
       show.className = "btn btn-sm";
-      show.textContent = "Show";
-      show.addEventListener("click", () => guarded(async () => reveal(await api("GET", `/api/users/${encodeURIComponent(name)}`))));
+      show.textContent = serverAccounts ? "Reset token" : "Show";
+      show.addEventListener("click", () =>
+        guarded(async () => {
+          if (!serverAccounts) return reveal(await api("GET", `/api/users/${encodeURIComponent(name)}`));
+          if (!(await askConfirm(`Reset the token for ${name}?`, "The old token stops working now. The new one is shown once, so copy it before leaving.", "Reset"))) return;
+          reveal(await working("Creating a new token…", () => api("POST", `/api/users/${encodeURIComponent(name)}/reset`, {})));
+          toast(`${name} has a new token.`);
+        }),
+      );
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "btn btn-sm btn-danger-ghost";
       remove.textContent = "Revoke";
       remove.addEventListener("click", () =>
         guarded(async () => {
-          if (!(await askConfirm(`Revoke ${name}?`, "Their client stops working and the app restarts, ending live sessions.", "Revoke"))) return;
+          if (!(await askConfirm(`Revoke ${name}?`, serverAccounts ? "Their client stops working and their live sessions end." : "Their client stops working and the app restarts, ending live sessions.", "Revoke"))) return;
           await working("Revoking and applying to Fly…", () => api("DELETE", `/api/users/${encodeURIComponent(name)}`));
           hideReveal();
           await refreshUsers();
@@ -224,6 +231,7 @@
   }
 
   // Picks up people added or removed outside this page (for example with fly-users.sh).
+  let serverAccounts = false; // set from /api/status: the server keeps the list and tokens show once
   const POLL_MS = 10_000;
   let knownUsers = "";
   const remember = names => (knownUsers = names.join("\n"));
@@ -313,6 +321,42 @@
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
+
+  // Export: the signed copy is fetched with the admin key and saved through a temporary object URL.
+  async function exportAccounts() {
+    const bundle = await api("GET", "/api/accounts/export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `simplemdm-people-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Exported ${bundle.accounts.length} people. Keep the file private.`);
+  }
+
+  async function importAccounts(file) {
+    let bundle;
+    try {
+      bundle = JSON.parse(await file.text());
+    } catch {
+      throw new Error("That file is not valid JSON.");
+    }
+    if (!(await askConfirm("Import people?", `Adds the people in ${file.name} who are not on the server yet. Nobody already there is changed. Anyone you revoked since this file was made comes back with their old token, so use a recent export.`, "Import"))) return;
+    const result = await working("Importing…", () => api("POST", "/api/accounts/import", bundle));
+    if (!result) return;
+    await refreshUsers();
+    toast(`Imported ${result.added.length}; ${result.skipped.length} already there.`);
+  }
+
+  $("export-accounts").addEventListener("click", () => guarded(exportAccounts));
+  $("import-accounts").addEventListener("click", () => $("import-file").click());
+  $("import-file").addEventListener("change", event => {
+    const [file] = event.target.files;
+    event.target.value = ""; // so choosing the same file again still fires
+    if (file) guarded(() => importAccounts(file));
+  });
 
   async function toggleFiles(item, folder) {
     const existing = item.nextElementSibling;
@@ -445,10 +489,10 @@
     event.preventDefault();
     guarded(async () => {
       const input = $("new-name");
-      reveal(await working("Creating token and applying to Fly…", () => api("POST", "/api/users", { name: input.value.trim() })));
+      reveal(await working(serverAccounts ? "Creating token…" : "Creating token and applying to Fly…", () => api("POST", "/api/users", { name: input.value.trim() })));
       input.value = "";
       await refreshUsers();
-      toast("Token created and applied.");
+      toast(serverAccounts ? "Token created. Copy it now; it is not shown again." : "Token created and applied.");
     });
   });
   $("tools-form").addEventListener("submit", event => {
@@ -544,6 +588,7 @@
       toast("API key replaced. The app is restarting.");
     });
   });
+  // The state is read from Fly (secret names), so every admin on every computer sees the same thing.
   $("allow-list").addEventListener("input", updateCounts);
   $("deny-list").addEventListener("input", updateCounts);
   $("copy-token").addEventListener("click", () => guarded(() => copy($("reveal").dataset.token ?? "", "Token")));
@@ -559,8 +604,15 @@
       key = await signIn();
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
+      serverAccounts = Boolean(status.serverAccounts);
       renderUsers(status.users);
-      renderUsersFile(status.usersFile, status.canBrowse, status.canLoad);
+      if (serverAccounts) {
+        $("file-h").closest("section").hidden = true;
+        $("backup-card").hidden = false;
+        $("lede").textContent = "Manage who can reach your MCP server and which tools they can use. People are changed on the server right away; tool, limit and key changes restart the app, which ends live sessions.";
+        $("reveal-hint").textContent = "Create a token to see how that person connects. A token is shown once, so copy it before leaving.";
+      }
+      else renderUsersFile(status.usersFile, status.canBrowse, status.canLoad);
       if (status.warning) {
         $("banner").textContent = status.warning;
         $("banner").hidden = false;

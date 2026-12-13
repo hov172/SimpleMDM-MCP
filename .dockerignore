@@ -12,3 +12,11 @@ audit_export
 audit_log
 mcp.log
 test-result.log
+.worktrees
+.superpowers
+.gstack
+.github
+.*.log
+.smoke.*
+test
+docs

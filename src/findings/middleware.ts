@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { TOOL_MANIFEST } from "./toolManifest.js";
 import type { ToolFindingAdapter } from "./toolManifest.js";
 import type { McpFinding } from "../reports/domain/findings-map.js";
@@ -73,10 +74,17 @@ export function findingsFromAdapters(
 // Runs after a tool call has already produced its return value. Never throws --
 // every failure path is caught internally so a publish problem can never turn a
 // successful MCP tool response into an error, per the PRD's best-effort rule.
+function argsSuffix(args: Record<string, unknown>): string {
+  const keys = Object.keys(args).sort();
+  if (keys.length === 0) return "";
+  return `_${createHash("sha1").update(JSON.stringify(keys.map((k) => [k, args[k]]))).digest("hex").slice(0, 8)}`;
+}
+
 export async function afterToolCall(
   toolName: string,
   result: unknown,
   log: (msg: string) => void = () => {},
+  args: Record<string, unknown> = {},
 ): Promise<void> {
   const config = loadFindingsConfig();
   if (!config.enabled) return;
@@ -110,7 +118,9 @@ export async function afterToolCall(
     // Without this, repeated interactive calls to the same tool would each add a
     // fresh finding set under a new scan_id and never resolve stale ones (a
     // previously-flagged device that's since fixed would stay "open" forever).
-    source: `mcp_auto_${toolName}`,
+    // A call with arguments (days=90, profile_id=B, ...) sees only a subset of the fleet. Give it its own
+    // source so replace:true cannot auto-resolve the findings of the default (unfiltered) call.
+    source: `mcp_auto_${toolName}${argsSuffix(args)}`,
     scan_id: `mcp_auto_${toolName}_${Date.now()}`,
     replace: true,
     findings,
@@ -201,9 +211,10 @@ export async function onToolError(
     const ingestBody = {
       // Same replace:true reasoning as afterToolCall -- reflects current state within
       // this tool's own source namespace (mcp_auto_action_<toolName>).
+      // Failures are events, not current state: replace:false keeps one failure from resolving another's finding.
       source: `mcp_auto_action_${toolName}`,
       scan_id: `mcp_auto_action_${toolName}_${Date.now()}`,
-      replace: true,
+      replace: false,
       findings: [finding],
     };
 

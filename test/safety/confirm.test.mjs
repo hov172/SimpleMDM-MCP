@@ -51,3 +51,11 @@ test("expired tokens are rejected and deleted", () => {
 test("unknown token", () => {
   assert.deepEqual(redeemToken("deadbeef", "wipe_device", "h"), { ok: false, reason: "unknown" });
 });
+
+test("a token issued to one account cannot be redeemed by another", () => {
+  _clearTokensForTests();
+  const h = canonicalArgsHash("wipe_device", { id: 1 });
+  const { token } = issueToken("wipe_device", h, 120_000, Date.now(), "alice");
+  assert.deepEqual(redeemToken(token, "wipe_device", h, Date.now(), "bob"), { ok: false, reason: "mismatch" });
+  assert.deepEqual(redeemToken(token, "wipe_device", h, Date.now(), "alice"), { ok: true });
+});

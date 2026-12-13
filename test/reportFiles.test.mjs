@@ -320,7 +320,7 @@ test("pruneReports: deletes old run folders but always keeps the newest few of e
   make("audit-20260101-000000", 300); make("audit-20260201-000000", 200); make("audit-20260301-000000", 100); make("audit-20261201-000000", 5);
   make("inventory-20250101-000000", 900);                       // the only inventory run: old but the newest of its kind
   make("config-backup-2026-01-01-00-00-00", 400); make("config-backup-2026-12-01-00-00-00", 8);
-  make("manual-notes", 900); make("audit-1", 900);              // not run folders: never eligible
+  make("manual-notes", 900); make("audit-1", 900); make("audit-2026-final", 900); make("incident-2026-q1", 900);              // not run folders: never eligible
   writeFileSync(join(base, "loose-file.txt"), "x");
   symlinkSync(outside, join(base, "audit-20200101-000000"));    // symlinks are never followed or removed
   const saved = process.env.MCP_REPORTS_DIR;
@@ -343,4 +343,24 @@ test("retentionFromEnv: off by default, clamps nonsense, and never keeps fewer t
   assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "45", MCP_REPORTS_KEEP_LATEST: "5" }), { maxAgeDays: 45, keepLatest: 5 });
   assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "-3", MCP_REPORTS_KEEP_LATEST: "0" }), { maxAgeDays: 0, keepLatest: 1 });
   assert.deepEqual(rf.retentionFromEnv({ MCP_REPORTS_MAX_AGE_DAYS: "abc", MCP_REPORTS_KEEP_LATEST: "x" }), { maxAgeDays: 0, keepLatest: 3 });
+});
+
+test("the write audit folder inside reports/ is not reachable through the report tools", () => {
+  const auditRoot = join(root, "audit_log");
+  mkdirSync(auditRoot, { recursive: true });
+  writeFileSync(join(auditRoot, "2026-12-12.jsonl"), '{"tool":"wipe_device"}\n');
+  const before = process.env.MCP_WRITE_AUDIT_DIR;
+  process.env.MCP_WRITE_AUDIT_DIR = auditRoot;
+  try {
+    assert.throws(() => rf.confineToReports("audit_log"), /reports/i);
+    assert.throws(() => rf.confineToReports("audit_log/2026-12-12.jsonl"), /reports/i);
+    assert.throws(() => rf.readReportChunk("audit_log/2026-12-12.jsonl"), /reports/i);
+    assert.throws(() => rf.listReportFiles("audit_log"), /reports/i);
+    assert.ok(!rf.listReportFiles().files.some(f => f.path.startsWith("audit_log")), "not listed");
+    assert.ok(rf.listReportFiles().files.some(f => f.path.startsWith("audit-1/")), "real reports still are");
+    process.env.MCP_WRITE_AUDIT_DIR = "reports/audit_log"; // the same folder, written the way the docs spell reports paths
+    assert.throws(() => rf.readReportChunk("audit_log/2026-12-12.jsonl"), /reports/i);
+  } finally {
+    if (before === undefined) delete process.env.MCP_WRITE_AUDIT_DIR; else process.env.MCP_WRITE_AUDIT_DIR = before;
+  }
 });

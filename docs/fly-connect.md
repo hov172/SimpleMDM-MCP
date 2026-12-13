@@ -21,8 +21,7 @@ the server owner:
    [fly-deploy.md](./fly-deploy.md)) so each can be revoked separately.
 3. To revoke everyone, rotate the token (see "Operations" in
    [fly-deploy.md](./fly-deploy.md)). If you use a single shared token, rotating it
-   disconnects everybody and you hand out the new one. With per-person tokens, remove or
-   replace just that person's entry.
+   disconnects everybody and you hand out the new one. To revoke one person, delete them on the admin page (or `DELETE /admin/accounts/<name>`); their open sessions end at once. To revoke the shared token, `fly secrets unset -a <app> MCP_HTTP_TOKEN`.
 
 ## 1. Check you can reach it
 
@@ -119,7 +118,7 @@ variable, because spaces inside `args` are mangled when Claude Desktop on Window
     "simplemdm-fly": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote",
+        "-y", "mcp-remote@<version you reviewed>",
         "https://<app>.fly.dev/mcp",
         "--header", "Authorization:${AUTH_HEADER}"
       ],
@@ -153,6 +152,8 @@ config file. The CLI, IDE extension and desktop app share `~/.codex/config.toml`
    ```bash
    export SIMPLEMDM_FLY_TOKEN="<TOKEN>"
    ```
+
+   `export` in a shell profile and `setx` keep the token in plain text. On macOS you can keep it in the keychain instead (`security add-generic-password -s simplemdm-fly -a $USER -w`, then `export SIMPLEMDM_FLY_TOKEN="$(security find-generic-password -s simplemdm-fly -w)"`). `claude mcp add ... --header` stores the token in `~/.claude.json` and, if typed, in your shell history: paste it from your password manager and start the command with a space.
 
    Windows (PowerShell; the second line makes it permanent for *new* terminals):
 
@@ -230,6 +231,7 @@ If a link says it is invalid or expired, ask the assistant to list the files aga
 | Symptom | Cause / fix |
 |---|---|
 | `401 unauthorized` | Wrong, mistyped, or rotated token. Ask the owner for the current one. |
+| `429 too many open sessions for this token` | One token may hold 8 open sessions; each client window or reconnect is one. Close unused clients and wait up to about 35 minutes for stale ones to expire, or ask the owner to re-create your account. A shared token counts as one person for this limit. |
 | Connection times out the first time | Server was asleep. Retry after ~10 seconds. |
 | `/mcp` shows failed | Check URL ends in `/mcp` and the header is exactly `Authorization: Bearer <TOKEN>` (one space, no quotes inside the value). |
 | `404 unknown or expired session` / tools stop working after a while | Your session timed out (30 idle minutes) or the server restarted. Start a new client session. |

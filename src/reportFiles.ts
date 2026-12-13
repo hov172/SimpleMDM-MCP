@@ -11,9 +11,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { dirname, basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACCOUNTS_FILE_NAME } from "./accountStore.js";
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_LISTED = 500;
+const MAX_SCANNED = 5000; // look at this many files, then keep the newest MAX_LISTED
 const MAX_DEPTH = 6;
 const DEFAULT_CHUNK = 60_000;
 const MAX_CHUNK = 200_000;
@@ -74,8 +76,38 @@ export function confineToReports(input: string): string {
       real = parent;
     }
   }
+  // The account list lives on the same volume; report tools must never read, replace or delete it.
+  if (isPrivateFileName(basename(real)) || isAuditPath(real)) return fail();
   return insideRoot(real, root) ? real : fail();
 }
+
+/**
+ * The write audit folder when it sits inside reports/ (the Fly config puts it on the volume, which is
+ * the reports folder). The audit log is read only through get_write_audit_log, which the operator can turn
+ * off, so the file tools must not hand out the same records.
+ */
+function auditFolderInReports(): string | undefined {
+  const raw = process.env.MCP_WRITE_AUDIT_DIR;
+  if (!raw) return undefined;
+  const root = resolve(reportsRoot());
+  const full = resolve(raw.startsWith("/") ? raw : raw === "reports" || raw.startsWith("reports/") ? join(root, raw.slice("reports/".length)) : join(PKG_ROOT, raw));
+  if (full === root || !insideRoot(full, root)) return undefined;
+  let realRoot: string;
+  try { realRoot = realpathSync(root); } catch { return undefined; }
+  return join(realRoot, full.slice(root.length + 1));
+}
+const isAuditPath = (real: string): boolean => {
+  const audit = auditFolderInReports();
+  return audit !== undefined && insideRoot(real, audit);
+};
+
+/**
+ * Files that can sit in reports/ but hold credentials: the server's people list and the tokens the
+ * setup scripts and admin page save (fly-<app>-token.txt, fly-<app>-admin-token.txt, fly-users.txt).
+ * In a local Docker run that mounts reports/, the report tools would otherwise hand them to the model.
+ */
+export const isPrivateFileName = (name: string): boolean =>
+  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || name === "fly-users.txt" || /^fly-.+token\.txt$/.test(name);
 
 /** Like confineToReports, but not the reports folder itself: a run needs its own subfolder. */
 export function confineToSubfolder(input: string): string {
@@ -86,7 +118,7 @@ export function confineToSubfolder(input: string): string {
 
 /** Refuse to start a run when the volume is nearly full, so one caller cannot wedge every report tool. */
 export function assertFreeSpace(): void {
-  const floorMb = Number(process.env.MCP_REPORTS_MIN_FREE_MB ?? 100);
+  const floorMb = mbFromEnv("MCP_REPORTS_MIN_FREE_MB", 100);
   let freeBytes: number;
   try { const fs = statfsSync(realpathSync(reportsRoot())); freeBytes = Number(fs.bavail) * Number(fs.bsize); } catch { return; }
   if (freeBytes < floorMb * 1024 * 1024) {
@@ -110,7 +142,7 @@ const relativeName = (full: string): string => full.slice(realpathSync(reportsRo
 export interface ReportFile { path: string; bytes: number; modified: string }
 
 function walk(dir: string, depth: number, out: ReportFile[]): void {
-  if (depth > MAX_DEPTH || out.length >= MAX_LISTED) return;
+  if (depth > MAX_DEPTH || out.length >= MAX_SCANNED) return;
   let entries: import("node:fs").Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -118,13 +150,16 @@ function walk(dir: string, depth: number, out: ReportFile[]): void {
     return; // a folder the app cannot read (a new volume's root-only lost+found): skip it
   }
   for (const entry of entries) {
-    if (out.length >= MAX_LISTED) return;
+    if (out.length >= MAX_SCANNED) return;
     const full = join(dir, entry.name);
     if (entry.isSymbolicLink()) continue;
+    if (isPrivateFileName(entry.name) || isAuditPath(full)) continue; // the people list, saved tokens and the audit trail are never reports
     if (entry.isDirectory()) walk(full, depth + 1, out);
     else if (entry.isFile()) {
-      const st = statSync(full);
-      out.push({ path: relativeName(full), bytes: st.size, modified: st.mtime.toISOString() });
+      try {
+        const st = statSync(full);
+        out.push({ path: relativeName(full), bytes: st.size, modified: st.mtime.toISOString() });
+      } catch { /* removed while we were listing */ }
     }
   }
 }
@@ -136,9 +171,11 @@ export function listReportFiles(subdir?: string, hidden: readonly string[] = [])
   walk(base, 0, files);
   for (let i = files.length - 1; i >= 0; i--) if (isHidden(files[i].path, hidden)) files.splice(i, 1);
   files.sort((a, b) => (a.modified < b.modified ? 1 : -1));
+  const truncated = files.length > MAX_LISTED;
+  if (truncated) files.length = MAX_LISTED;
   let free: number | undefined;
   try { const fs = statfsSync(base); free = Number(fs.bavail) * Number(fs.bsize); } catch { /* not supported here */ }
-  return { files, truncated: files.length >= MAX_LISTED, ...(free === undefined ? {} : { free_bytes: free }) };
+  return { files, truncated, ...(free === undefined ? {} : { free_bytes: free }) };
 }
 
 export interface Chunk { path: string; encoding: "utf8" | "base64"; offset: number; total_bytes: number; next_offset: number | null; content: string }
@@ -200,9 +237,9 @@ export function retentionFromEnv(env: NodeJS.ProcessEnv = process.env): { maxAge
   return { maxAgeDays: whole(env.MCP_REPORTS_MAX_AGE_DAYS, 0, 0, MAX_AGE_DAYS_LIMIT), keepLatest: whole(env.MCP_REPORTS_KEEP_LATEST, DEFAULT_KEEP_LATEST, 1, KEEP_LATEST_LIMIT) };
 }
 
-// A run folder is "<kind>-<date...>", e.g. audit-2026-12-09 or inventory-20261209-054726. Anything else
+// A run folder is "<known kind>-<date>", e.g. audit-2026-12-09 or inventory-20261209-054726 (the shapes the tools generate). Anything else
 // (folders you made yourself, loose files, symlinks) is never touched.
-const RUN_FOLDER = /^([a-z][a-z-]*?)-\d{4}/;
+const RUN_FOLDER = /^(config-backup|audit|logs-audit|inventory|dynamic)-(?:\d{4}-\d{2}-\d{2}|\d{8})/;
 
 /**
  * Remove run folders older than maxAgeDays, except the newest keepLatest of each kind, so the diff
@@ -217,7 +254,7 @@ export function pruneReports({ maxAgeDays, keepLatest, nowSeconds = Math.floor(D
     const kind = RUN_FOLDER.exec(entry.name)?.[1];
     if (!kind) continue;
     const list = byKind.get(kind) ?? [];
-    list.push({ name: entry.name, mtime: Math.floor(statSync(join(root, entry.name)).mtimeMs / 1000) });
+    try { list.push({ name: entry.name, mtime: Math.floor(statSync(join(root, entry.name)).mtimeMs / 1000) }); } catch { continue; }
     byKind.set(kind, list);
   }
   const removed: string[] = [];
@@ -267,7 +304,7 @@ export function downloadUrl(rel: string): string {
 const tarGz = (dir: string, target: string): Promise<void> =>
   new Promise((done, fail) => {
     const temp = `${target}.tmp`;
-    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "."], error => {
+    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "--exclude", `${ACCOUNTS_FILE_NAME}*`, "--exclude", "fly-*token.txt", "--exclude", "fly-users.txt", "."], error => {
       try {
         if (error) throw error;
         renameSync(temp, target);
@@ -279,7 +316,9 @@ const tarGz = (dir: string, target: string): Promise<void> =>
     });
   });
 
-const archiveLimitBytes = (): number => Number(process.env.MCP_ARCHIVE_MAX_MB ?? 100) * 1024 * 1024;
+// A bad value must not become NaN (NaN would silently disable the archive limit).
+function mbFromEnv(name: string, fallback: number): number { const n = Number(process.env[name]); return Number.isFinite(n) && n >= 0 ? n : fallback; }
+const archiveLimitBytes = (): number => mbFromEnv("MCP_ARCHIVE_MAX_MB", 100) * 1024 * 1024;
 
 export interface OutputDescription {
   output_dir: string;

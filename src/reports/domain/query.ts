@@ -152,7 +152,7 @@ function splitRange(raw: string): [string, string] | null {
 const CMP_RE = /^(>=|<=|>|<)(.+)$/;
 
 function parseDateMs(s: string, src: string): number {
-  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00` : s);
+  const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00Z` : s); // bare days are UTC, the same as the day match below
   if (Number.isNaN(t)) throw new QueryError(`Bad date "${s}" in "${src}" — use YYYY-MM-DD or Nd (e.g. 90d)`);
   return t;
 }
@@ -173,7 +173,11 @@ function parseAlt(kind: string, part: string, src: string): Alt {
     const rel = part.match(/^(\d+)d$/i);
     if (rel) return { match: "rel", days: parseInt(rel[1], 10) };
     const m = part.match(CMP_RE);
-    if (m) return { match: "cmp", op: m[1], t: parseDateMs(m[2], src) };
+    if (m) {
+      // "<=2025-01-01" and ">2025-01-01" mean the whole day, like the range form: compare against its last millisecond.
+      const wholeDay = /^\d{4}-\d{2}-\d{2}$/.test(m[2]) && (m[1] === "<=" || m[1] === ">");
+      return { match: "cmp", op: m[1], t: parseDateMs(m[2], src) + (wholeDay ? 86399999 : 0) };
+    }
     const r = splitRange(part);
     if (r) return { match: "range", lo: parseDateMs(r[0], src), hi: parseDateMs(r[1], src) + 86399999 };
     parseDateMs(part, src);

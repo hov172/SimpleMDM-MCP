@@ -6,8 +6,8 @@ set -euo pipefail
 
 V=$(node -p "require('./package.json').version")
 
-# Tag both the version and :latest — client configs (Claude Code/Desktop) launch
-# simplemdm-mcp:latest, and a stale :latest silently serves an old build.
+# Tag both the version and :latest. Pin the version tag in client configs, as in
+# examples/claude-desktop-docker.json, so a stale :latest never silently serves an old build.
 docker build --build-arg VERSION="$V" -t "simplemdm-mcp:$V" -t "simplemdm-mcp:latest" .
 
 # Run with an .env file (recommended). The mounts keep report output and the

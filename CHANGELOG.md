@@ -6,7 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+Brings in the platform hardening, server-side accounts and documentation audit developed in a sibling project over its 0.39 to 0.42.3 releases. No tools were added or removed: the registry still has 205 tools.
+
 ### Added
+- **Server-side accounts.** The server keeps its own people list on the volume (`reports/.accounts.json`, SHA-256 hashes only), so every admin computer sees the same list. Set `MCP_ADMIN_TOKEN` (32+ characters) to turn on `GET/POST /admin/accounts` and `DELETE /admin/accounts/<name>`. People in `MCP_HTTP_TOKENS` are copied in on the first start, and editing that variable afterwards changes nothing. `MCP_ACCOUNTS_FILE` moves the file.
+- Export and import of the people list (`GET /admin/accounts/export`, `POST /admin/accounts/import`, and an **Export and import people** card on the admin page). Exports hold hashes only and are signed with a key derived from the admin token.
+- With `MCP_ADMIN_TOKEN` set, the admin page reads the tool lists, request limits and report retention from the running server (`GET /admin/settings`), so every computer shows the same values.
+- `docs/operations.md` (backups, people and tokens, rotation, leaks, updating, taking it down), `docs/architecture.md`, and a leak, admin-token and snapshot-restore procedure in `docs/fly-deploy.md`.
+- The server tells clients that tool results are data, not instructions. The write audit log records `caller`, the account name of the remote person.
+- `SIMPLEMDM_UPDATE_TOKEN` and `SIMPLEMDM_UPDATE_REPO` let `check_for_update` see releases of a private fork.
 - **Remote HTTP mode** (`MCP_TRANSPORT=http`) — Streamable HTTP on `PORT` with bearer-token auth (`MCP_HTTP_TOKEN` shared, or `MCP_HTTP_TOKENS` per person). One independent MCP session per client (25 max, 30-minute idle expiry), each bound to the token that opened it; `/healthz` is unauthenticated. `fly.toml`, `scripts/fly-users.sh` (per-person token management) and Fly.io deploy/connect guides.
 - `scripts/admin-ui.mjs` — local-only browser page (127.0.0.1, per-launch key, Host/Origin checks, strict CSP, idle exit) to create and revoke per-person tokens, edit the tool allow and deny lists (applied as Fly secrets), replace the SimpleMDM API key (write-only: validated, sent over stdin, never stored or shown) and view logs; shares the registry file with `fly-users.sh`.
 - `scripts/fly-setup.sh` / `fly-setup.ps1` — one-command Fly.io setup (validates the key, creates the app, sets secrets via stdin, deploys, verifies, prints client setup); `scripts/fly-users.ps1` for Windows; `examples/fly-deploy.workflow.yml` for GitHub Actions deploys; tests run the scripts against stand-ins.
@@ -15,6 +23,14 @@ All notable changes to this project are documented here. Format follows
 - Dockerfile `EXPOSE 8080` and a `HEALTHCHECK` that probes `/healthz` in HTTP mode and passes immediately in the default stdio mode.
 
 ### Security
+- One token can hold at most 8 of the 25 sessions, bearer tokens are compared as fixed-length digests, and every HTTP response carries `X-Content-Type-Options: nosniff`.
+- A write-confirmation token can only be redeemed by the account that requested the plan, and `SIMPLEMDM_CONFIRM_TTL_SECONDS` is capped at 600.
+- `destructiveHint` is set for the high and critical tiers, not only critical.
+- SimpleMDM writes (POST and PATCH) are no longer repeated after a timeout, network error or 5xx, which could create a duplicate device, script job or push message. A `429` is still retried for every method, and a huge `Retry-After` is capped at 30 seconds.
+- `run_fleet_audit` with `publish:true` needs `SIMPLEMDM_ALLOW_WRITES=true` (and `MCP_HTTP_ALLOW_WRITES=true` for remote callers), leaves an audit entry, and is refused if the audit log cannot be written.
+- Report tools refuse the saved token files and `.accounts.json`. CSV cells that start with `=`, `+`, `-`, `@`, TAB or CR are neutralised, and report tables escape `|`, `<`, `[` and `]`. Report child processes receive only the environment they need.
+- MunkiReport calls no longer follow redirects, so the SimpleMDM key header cannot be forwarded to another host. A path segment of `.` or `..` is rejected.
+- The admin page writes the people file through a random, exclusively created temporary file, matches the JSON content type exactly, runs its `git` check with `core.fsmonitor` disabled, and no longer crashes if `fly` exits before reading its input.
 - **Security review fixes.** Dependencies updated to clear all production advisories (MCP SDK now `^1.32.2`; `npm audit --omit=dev` is clean) and CI now fails on high-severity production advisories. All workflow actions are pinned to commit SHAs (the example deploy workflow previously used `@master`).
 - **Tool allow/deny patterns are matched with a linear glob matcher instead of a regex**, so a hostile or mistyped pattern can no longer hang server startup; the admin page also caps wildcards per pattern.
 - **Remote (HTTP) callers are read-only by default.** Write tools are hidden and refused unless the operator sets `MCP_HTTP_ALLOW_WRITES=true` (in addition to `SIMPLEMDM_ALLOW_WRITES`). Behaviour change for anyone who had enabled writes over HTTP.
@@ -36,6 +52,26 @@ All notable changes to this project are documented here. Format follows
 - Admin page: opens with a one-time link instead of putting the key on the browser command line; validates the users file on read; rejects non-object request bodies and malformed paths with 400; logs every admin action; only authenticated requests keep it alive; adds cross-origin isolation headers.
 - Remote HTTP callers cannot request `show_secrets` (FileVault keys, firmware/recovery-lock passwords, bypass codes, admin passwords); use a local server for that.
 - `.dockerignore` now excludes `reports`, `audit_export`, `audit_log` and logs so local fleet data never enters a remote build context.
+
+### Fixed
+- Found by review before release: the admin page refuses to add or remove people without `MCP_ADMIN_TOKEN` (set `FLY_USERS_LEGACY=1` only before the server has ever started), because it could only edit `MCP_HTTP_TOKENS`, which a started server ignores, and would report a revocation that never happened. **Reset token** is now one server call (`POST /admin/accounts/<name>/reset`) instead of a delete then a create, so a stopped server cannot leave a person with no account. The server keeps at most 1,000 accounts everywhere (create, adopt, import), so an export can always be imported.
+- Moving `MCP_HTTP_TOKENS` into the account store is now explicit and one-time. A missing account file looks the same on a first start and on a replaced or empty volume, and a replaced one used to bring back anyone revoked since. Now a start with no account file and named tokens still set stops with instructions unless `MCP_ADOPT_TOKENS=1` is set; unset both afterwards. Names the store could not export and import again (`export`, `import`, or invalid ones) are refused before anything is saved.
+- The retry queue no longer merges events: two action failures from one tool on different devices are both kept and replayed. Only `replace:true` snapshots are coalesced, and the new file is written before an older one is removed.
+- Overlapping session opens from one token are counted against the per-token limit of 8 while they are still starting, so they cannot pass the check together.
+- The findings retry queue now takes a lock while it replaces a snapshot, so two writers can no longer delete each other's copy and leave nothing to replay.
+- A person named `default` in `MCP_HTTP_TOKENS` is refused at start: that name belongs to `MCP_HTTP_TOKEN`, and an entry under it could not be revoked from the account store.
+- An account list from an older server with more than 1,000 people still loads, signs in, rotates and revokes. It cannot grow, and it exports once reduced to 1,000.
+- The write audit folder, when it sits inside `reports/` (as on Fly), is hidden from `list_report_files`, `read_report_file` and downloads, so turning off `get_write_audit_log` really hides it.
+- A blank or bad `SIMPLEMDM_MAX_PAGES`, `SIMPLEMDM_CACHE_TTL_MS`, `SIMPLEMDM_TIMEOUT_MS`, `SIMPLEMDM_MAX_RETRIES`, `SIMPLEMDM_FLEET_CONCURRENCY` or `PORT` falls back to its default. `SIMPLEMDM_CACHE_TTL_MS=0` really disables the cache, and per-device app lists in the cache are capped.
+- A write that fails part-way clears the cached reads it may have changed. `get_stale_devices` reports `never_seen_count`, `get_user_attribution` counts a failed lookup as an error, and `get_enrollment_token_audit` no longer returns the enrollment URL.
+- Report queries: `seen:<=DAY` and `>DAY` cover the whole day, and bare days are read as UTC. Report subprocesses have a 30 minute timeout and a 16 MiB output buffer.
+- `fly-users.sh` and `.ps1` refuse `add`, `remove` and `apply` unless `FLY_USERS_LEGACY=1` is set, because the server ignores `MCP_HTTP_TOKENS` after its first start and `remove` could report success while the person still connected.
+
+### Changed
+- The macOS support table has every Apple silicon Mac reaching macOS 27 (Apple silicon only; Intel Macs stop at 26 or earlier), the OS-lag baseline defaults to 27, the 2016 MacBook Pro and 2018/2019 MacBook Air end at Monterey and Sonoma, and M5 (`Mac17,`) is recognised.
+- Node 22 is the minimum (`engines`, README, CONTRIBUTING). CI tests Node 22, 24 and 26, runs the full suite, and no longer persists checkout credentials. The Dockerfile pins the Node base image by digest (`NODE_IMAGE`).
+- `scripts/fly-setup.sh` and `.ps1` also create `MCP_ADMIN_TOKEN`, and secrets reach Fly over stdin (`fly secrets import`). The write audit trail on Fly is stored on the volume (`MCP_WRITE_AUDIT_DIR=/app/reports/audit_log`).
+- Documentation audited against the code: README, SECURITY, CONTRIBUTING and the docs folder describe the limits, headers, token handling and write gate as they are.
 
 ### Documentation
 - **Docs re-audit for the admin page.** `docs/fly-deploy.md` and the README now list `reports/fly-admin-settings.json` and the `FLY_ADMIN_SETTINGS_FILE` and `FLY_BIN` settings, the full order for choosing the people file, the progress display, key replacement, that the background list check does not keep the page alive, and the people-file change in the audit log.

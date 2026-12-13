@@ -1,6 +1,6 @@
 # Tools
 
-The server registers **205 tools** covering the full SimpleMDM API surface (31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
+The server registers **205 tools** in its static registry: 142 SimpleMDM API tools, 31 derived fleet-analytics tools, 16 MunkiReport tools and 16 Apple schema helper tools. Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
 
 ## Write-safety gate
 
@@ -41,7 +41,7 @@ quick walkthrough with a `wipe_device` example: [README — Write safety](../REA
 | `run_config_backup` | Disaster-recovery export: downloads every custom profile's mobileconfig + custom declarations, plus scripts/groups/attributes records, with a sha256 manifest, to `reports/config-backup-<ts>/` under the installed package root |
 | `generate_report` | Generate a fleet dossier **in-process** (audit/inventory/logs/executive-summary) and return `WriteResult` metadata (out_dir + per-file sha256). Relative output paths resolve under the installed package root. Two modes: catalog (`report` + `scope`, same registry as the CLI) or dynamic (`spec`, a declarative report rendered in the house style over a chosen data adapter) |
 | `list_report_files` | List the report files the server has written (newest first, with sizes and free disk space). Over HTTP each file also gets a short-lived signed download link. |
-| `read_report_file` | Read one report file in pages through the normal tool channel: text as text, anything else (docx, pdf, archives) as base64. Call again with `offset` = the previous `next_offset` until it is null. |
+| `read_report_file` | Read one report file in pages through the normal tool channel: text as text, anything else (docx, pdf, archives) as base64. Call again with `offset` = the previous `next_offset` until it is null. `length` sets bytes per page (default 60000, max 200000). |
 
 **Apple schema helpers**
 
@@ -69,7 +69,7 @@ See [Apple Schema Helpers](apple-schema-helpers.md) for the end-to-end workflow:
 **Devices**
 | Tool | Description |
 |------|-------------|
-| `list_devices` | Search/filter devices by name, serial, UDID, IMEI, MAC (auto-paginates). `show_secrets: true` includes device secrets when the API key has the Device Secrets permission |
+| `list_devices` | Search/filter devices by name, serial, UDID, IMEI, MAC (auto-paginates). Args: `search`, `include_awaiting_enrollment`, `fields` (return only these attributes; id and type are kept), `limit` (max devices; `has_more` is set when truncated), `show_secrets` (needs the Device Secrets permission; refused for remote callers) |
 | `get_device` | Full device detail — hardware, OS, posture, battery, storage. `show_secrets: true` includes FileVault key, firmware/recovery-lock passwords, Activation Lock bypass codes, admin passwords, lock/erase PINs (Device Secrets permission required) |
 | `get_activation_lock_status` | Whether Activation Lock is enabled on a device (`is_activation_lock_enabled`), with the device `name`, `serial_number`, supervision, and DEP status |
 | `get_device_profiles` | Installed configuration profiles on a device |
@@ -158,14 +158,14 @@ These tools answer questions the raw API can't in a single call. They iterate ev
 | `get_compliance_violators` | Single call returning enrolled devices failing one or more checks. Returns `_agent_hint` when the OS baseline appears stale (devices running a higher major than the configured baseline). |
 | `get_devices_missing_profile` | Coverage check for a configuration profile |
 | `get_assignment_group_drift` | Devices whose installed apps diverge from their group's assigned set |
-| `get_stale_devices` | Enrolled devices not seen in N days |
+| `get_stale_devices` | Enrolled devices not seen in N days. Devices with no `last_seen_at` are counted in `never_seen_count`, not in `stale_count` or `devices` |
 | `get_recently_enrolled` | Devices enrolled in the last N days |
 | `get_lost_mode_devices` | Devices currently in lost mode + last known location |
 | `get_storage_health` | Devices with low disk and/or low battery |
 | `get_battery_health_report` | Battery rollup (level + cycle/capacity flags when populated). Returns `_agent_hint` when only level data is available, warning that aging batteries may be missed. |
 | `get_network_summary` | Wi-Fi MAC, ethernet MACs, last IP, carrier breakdown |
 | `get_user_attribution` | Device → primary user mapping via custom attribute |
-| `get_os_eligibility` | Mac model → max supported macOS major (static table, 2026-04, macOS 26 Tahoe). Returns `_agent_hint` when unknown models are found, directing the AI to web-search for compatibility info. |
+| `get_os_eligibility` | Mac model → max supported macOS major (static table last updated 2026-12 for macOS 27, which supports Apple silicon only; re-check it against Apple's current list, or patch it with `MAC_OS_ELIGIBILITY_OVERRIDE`). Returns `_agent_hint` when unknown models are found, directing the AI to web-search for compatibility info. |
 | `get_inactive_assignment_groups` | Assignment groups with zero devices |
 | `get_orphaned_profiles` | Profiles not attached to any assignment group |
 | `get_orphaned_apps` | Catalog apps not attached to any assignment group |
@@ -194,7 +194,7 @@ These tools query a [MunkiReport](https://github.com/munkireport/munkireport-php
 
 
 **Deliberately not exposed** (present in the module, excluded here by design): `run_script` (executes commands on the MunkiReport server — blast radius out of proportion to MCP value), `clear_sync_runs` (destroys run history), the `api_devices` device-action passthrough (duplicates this server's own SimpleMDM write tools and would blur which API key acted), `save_config` (module config writes, including secrets), and the sync-runner `ingest`/`ingest_resources`/`ingest_commands`/`ingest_client_facts`/`webhook` endpoints (this server is not the module's sync runner — the one ingest it does use is `ingest_mcp_findings`, purpose-built for `push_munkireport_findings`). Note for module operators: the module accepts its **SimpleMDM API key as the sync token** for `save_config` — treat that key accordingly.
- Configure via `MUNKIREPORT_BASE_URL` and auth env vars (see [Environment variables](../README.md#environment-variables)), or via the optional Report-SimpleMDM local app bridge (`LOCAL_APP_TIMEOUT_MS`).
+ Configure via `MUNKIREPORT_BASE_URL` and auth env vars (see [Environment variables](../README.md#environment-variables)), or via the optional Report-SimpleMDM local app bridge (`LOCAL_APP_MODE=true` with `LOCAL_APP_BASE_URL` and `LOCAL_APP_TOKEN`; `LOCAL_APP_TIMEOUT_MS` sets its timeout).
 
 | Tool | Description |
 |------|-------------|
@@ -215,14 +215,18 @@ These tools query a [MunkiReport](https://github.com/munkireport/munkireport-php
 | `push_munkireport_findings` | Module: write — push MCP-computed findings (CVE exposure, audit deltas, …) into MunkiReport's MCP Findings widget; sync-token auth, no session needed (module 2026-07-07+ build). Accepts optional `scan_id` to group findings by audit run; findings items may include `category` to classify finding types. This is also the ingest path used by the opt-in [findings auto-publish middleware](findings-middleware.md), which can call it automatically instead of requiring an explicit push. |
 | `get_munkireport_mcp_findings` | Read back MCP-pushed findings with per-severity totals |
 
+The three *Module: write* rows above are write tools and need `SIMPLEMDM_ALLOW_WRITES=true`, like the tools under Write tools.
+
 ## Write tools (require `SIMPLEMDM_ALLOW_WRITES=true`)
+
+Each write's risk tier (low, medium, high, critical) is defined in `src/safety/tiers.ts`. The destructive marker on a row is exactly the critical tier (17 SimpleMDM tools); high-tier tools such as `lock_device`, `update_os` and the `rotate_*` tools carry no marker here but do carry the `destructiveHint` annotation and need a confirm token.
 
 All tools below modify fleet state. The API permission column tells you what the SimpleMDM API key must be scoped to.
 
 **Device actions**
 | Tool | API Permission |
 |------|---------------|
-| `lock_device` · `unlock` via passcode — send lock MDM cmd | Devices: write |
+| `lock_device` — send the lock MDM command; optional `message` and 6-digit macOS `pin` | Devices: write |
 | `sync_device` | Devices: write |
 | `restart_device` | Devices: write |
 | `shutdown_device` | Devices: write |
@@ -256,7 +260,7 @@ All tools below modify fleet state. The API permission column tells you what the
 **Device CRUD**
 | Tool | API Permission |
 |------|---------------|
-| `create_device` | Devices: write |
+| `create_device` (optional `group_id`) | Devices: write |
 | `update_device` | Devices: write |
 | `delete_device` ⚠️ destructive | Devices: write |
 | `delete_device_user` ⚠️ destructive | Devices: write |

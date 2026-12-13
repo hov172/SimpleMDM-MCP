@@ -73,7 +73,7 @@ test("onToolError builds the correct finding shape for a device-scoped tool", as
   assert.ok(call, "expected a publish call");
   const body = JSON.parse(call.body);
   assert.equal(body.source, "mcp_auto_action_lock_device");
-  assert.equal(body.replace, true);
+  assert.equal(body.replace, false); // failures are events: one must not resolve another
   assert.equal(body.findings.length, 1);
   const finding = body.findings[0];
   assert.equal(finding.finding_type, "action_failed_lock_device");

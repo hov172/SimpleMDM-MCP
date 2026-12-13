@@ -1,18 +1,19 @@
 # SimpleMDM MCP Server
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen.svg)](package.json)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-compatible-6E56CF.svg)](https://modelcontextprotocol.io)
 
 An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) that lets you query and manage your fleet using natural language through Claude Desktop, Claude Code, or any MCP-compatible client.
 
-
 ## What's new
 
-- **Run it remotely.** Serve the server from Fly.io with per-person, revocable bearer tokens, so several people can connect from Claude Code, Claude Desktop or Codex without local Docker. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
-- **Read-only by default for remote callers.** Write tools stay hidden and refused over HTTP unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`. See [Write safety](#write-safety).
-- **Report tools over Fly.** The audit, inventory, diff and backup tools run remotely and save to a Fly volume.
-- **Local admin page.** `scripts/admin-ui.mjs` manages people and tokens, tool lists, limits, report storage and automatic report deletion from a browser. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
+- **Server-side accounts.** The server keeps its own people list on the volume as token hashes, so every admin computer sees the same list. Add, revoke, export and import people with `MCP_ADMIN_TOKEN`. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio) and [`docs/operations.md`](docs/operations.md).
+- **Safer remote use.** One token can hold at most 8 of the 25 sessions, tokens are compared as hashes, every response carries `nosniff`, and the write audit log records who made each remote call. See [`SECURITY.md`](SECURITY.md).
+- **Safer writes.** SimpleMDM writes are no longer repeated after a timeout, confirm tokens are bound to one account and capped at 10 minutes, and high and critical writes carry the `destructiveHint` annotation. See [Write safety](#write-safety).
+- **Safer reports.** Report tools refuse saved token files, CSV and Markdown injection is neutralised, and download links stay confined to `reports/`.
+- **macOS 27.** The support table covers macOS 27 (Apple silicon only) and the Intel cut-offs were corrected.
+- **Docs.** A new [operations checklist](docs/operations.md), [architecture map](docs/architecture.md), and rewritten Fly steps (secrets over stdin, leak and restore procedures).
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -77,8 +78,8 @@ security posture — with a query language like `'type:laptop os:<15 filevault:o
 
 ## Requirements
 
-- **Node.js 18 or later** — check with `node --version` (developed and tested on Node 22/26). macOS: `brew install node`; the server itself is OS-agnostic (macOS/Linux)
-- **A SimpleMDM API key** — get one from SimpleMDM > Settings > API Keys
+- **Node.js 22 or later** — check with `node --version` (CI tests Node 22, 24 and 26). macOS: `brew install node`; the server itself is OS-agnostic (macOS/Linux)
+- **A SimpleMDM API key** — get one from SimpleMDM > Settings > API Keys (for the SimpleMDM tools)
 - **Claude Desktop** or **Claude Code** (or any MCP-compatible client)
 
 **Optional — for report exports** (everything degrades gracefully without them; missing
@@ -87,7 +88,7 @@ renderers are listed as skipped with a reason, and md/CSV always work):
 - WeasyPrint (`brew install weasyprint`) **or** a headless Chrome/Chromium/Edge — PDF rendering
 - `python3` — the `report-table.xlsx` workbook and `<dir>.zip` bundle
 
-The Docker image bundles all of these already.
+The Docker image bundles pandoc, WeasyPrint and fonts. It does not install `python3`, so the `report-table.xlsx` workbook and the `<dir>.zip` bundle are skipped inside the container.
 
 > **How `.env` is consumed:** the server process itself reads only real environment
 > variables — it does not load `.env`. The file exists for (a) Docker via
@@ -137,13 +138,12 @@ scripts/fly-setup.sh --app <your-unique-app-name>          # macOS / Linux
 .\scripts\fly-setup.ps1 -App <your-unique-app-name>        # Windows PowerShell
 ```
 
-See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths)
+See [`docs/fly-deploy.md`](docs/fly-deploy.md) (one-command, manual and GitHub Actions paths) and [`docs/operations.md`](docs/operations.md) for day-to-day tasks (backups, rotation, leaks, updating)
 and [`docs/fly-connect.md`](docs/fly-connect.md) (client setup for every platform).
 Remote callers cannot request device secrets, and tokens are per person and revocable.
 Remote callers are **read-only** unless the operator also sets `MCP_HTTP_ALLOW_WRITES=true`,
-requests are rate limited (`MCP_HTTP_RATE_LIMIT`, default 120/min per token), wrong bearer
-attempts are throttled (`MCP_HTTP_AUTH_FAIL_LIMIT`, default 10/min per source address, plus a
-global budget of 10x that), and `GET /healthz` is the unauthenticated health check. To manage
+requests are rate limited and wrong bearer attempts are throttled (limits and defaults:
+[`docs/fly-deploy.md`](docs/fly-deploy.md)), and `GET /healthz` is the unauthenticated health check. To manage
 people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
 on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
 before the page opens.
@@ -156,7 +156,7 @@ before the page opens.
 ```bash
 git clone https://github.com/hov172/SimpleMDM-MCP
 cd SimpleMDM-MCP
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 npm install
 npm run build
 ```
@@ -165,7 +165,7 @@ npm run build
 ```bash
 git clone https://github.com/hov172/SimpleMDM-MCP
 cd SimpleMDM-MCP
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 docker build -t simplemdm-mcp .
 ```
 
@@ -175,7 +175,7 @@ docker build -t simplemdm-mcp .
 > **Upgrading a clone from v0.30.3 or earlier:** the repository history was
 > rewritten at v0.30.4 (a committed log file containing tenant data was purged).
 > A plain `git pull` will fail — run
-> `git fetch origin && git reset --hard origin/main` or re-clone.
+> re-clone, or commit or stash your changes first and then run `git fetch origin && git reset --hard origin/main` (it discards local work).
 
 Edit `.env` and set your required values before running the container.
 
@@ -183,6 +183,8 @@ Run it with your env file (the `-v` mount persists generated reports — recomme
 ```bash
 docker run --rm -i --env-file .env -v "$PWD/reports:/app/reports" simplemdm-mcp
 ```
+
+> **Linux:** the server runs as the unprivileged `node` user (uid 1000). If a folder you mount at `/app/reports` or `/app/audit_log` is owned by someone else, writes fail with permission errors; add `--user "$(id -u):$(id -g)"` to `docker run`, or `chown` the folder. Docker Desktop on macOS and Windows does not need this.
 
 Or pass vars directly:
 ```bash
@@ -213,6 +215,14 @@ The `VERSION` build-arg defaults to `dev` when omitted, so the basic `docker bui
 
 Notes:
 - Use `-i` so the MCP server can stay attached to stdio.
+
+### Upgrading
+
+Source install: `git pull --ff-only`, then `npm install` and `npm run build`. Docker: `docker build --build-arg VERSION=<new> -t simplemdm-mcp:<new> -t simplemdm-mcp:latest .`, then point your client config at the new tag and restart the client. Fly: `fly deploy -a <your-app> --ha=false`. The `check_for_update` tool prints these host-side steps when a newer release exists.
+
+## Admin page (Fly)
+
+`FLY_APP=<your-app> node scripts/admin-ui.mjs` opens a local page on `127.0.0.1`, with a one-time link and a 6-digit PIN printed in the terminal. It manages people and their tokens, tool allow and deny lists, request limits, report retention, the write-only SimpleMDM key, and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. Set `MCP_ADMIN_TOKEN` in the shell that starts it: without it the page refuses to add or remove people, because a started server ignores the `MCP_HTTP_TOKENS` secret it could edit. Full reference: [`docs/fly-deploy.md`](docs/fly-deploy.md).
 
 ## Connect a client
 
@@ -337,7 +347,7 @@ See [API key permissions](#api-key-permissions) below for what each action requi
 
 ## Write safety
 
-All 87 write tools are classified into **risk tiers** (low/medium/high/critical) to prevent accidents. Tiers are enforced through two independent gates: a **dry-run mode** for planning, and a **confirm-token flow** for high/critical actions when confirm mode is on.
+All 87 write tools (84 SimpleMDM plus 3 MunkiReport module writes) are classified into **risk tiers** (low/medium/high/critical) to prevent accidents. Tiers are enforced through two independent gates: a **dry-run mode** for planning, and a **confirm-token flow** for high/critical actions when confirm mode is on.
 
 **Risk tiers** classify the impact of each write action:
 
@@ -355,8 +365,8 @@ The tier definitions live in [`src/safety/tiers.ts`](src/safety/tiers.ts).
 **Confirm-token flow** — when `SIMPLEMDM_CONFIRM_MODE=on` (the default when writes are enabled) and you call a high/critical tool, the server returns a plan instead of executing:
 
 1. **First call** (planning) — call the tool with normal arguments:
+   Call the MCP tool `wipe_device` with:
    ```json
-   POST /tool/wipe_device
    { "device_id": "42" }
    ```
    
@@ -382,7 +392,6 @@ The tier definitions live in [`src/safety/tiers.ts`](src/safety/tiers.ts).
 
 2. **Second call** (execution) — re-call with the identical arguments plus the token:
    ```json
-   POST /tool/wipe_device
    { "device_id": "42", "confirm_token": "a1b2c3d4e5f6..." }
    ```
    
@@ -392,12 +401,13 @@ Low and medium-tier tools execute directly (no token required). **Confirm mode c
 
 **Audit log** — every write invocation (plan, dry_run, execute, blocked) is logged to a JSONL file under `audit_log/` (default location `audit_log/audit-YYYYMMDD.jsonl`). Each entry includes the tool name, timestamp, tier, phase, arguments (redacted), outcome, and any error. Query the audit log via the `get_write_audit_log` tool:
 
+Call the MCP tool `get_write_audit_log` with:
+
 ```json
-GET /tool/get_write_audit_log
 { "since": "2026-07-28T00:00:00Z", "tool": "wipe_device", "tier": "critical", "limit": 100 }
 ```
 
-Returns: array of audit entries with paging support.
+Returns `{ entries, count, audit_dir }`: up to `limit` (1 to 1000) matching entries.
 
 **Environment variables**:
 
@@ -415,6 +425,7 @@ The [`examples/`](examples/) directory ships drop-in client configs and a starte
 
 - [`claude-desktop.json`](examples/claude-desktop.json) — read-only Claude Desktop block
 - [`claude-desktop-with-writes.json`](examples/claude-desktop-with-writes.json) — same with `SIMPLEMDM_ALLOW_WRITES=true`
+- [`claude-desktop-docker.json`](examples/claude-desktop-docker.json) — Claude Desktop launching the Docker image
 - [`claude-desktop-with-munkireport.json`](examples/claude-desktop-with-munkireport.json) — Claude Desktop + MunkiReport enrichment
 - [`claude-code-add.sh`](examples/claude-code-add.sh) — one-line Claude Code registration
 - [`codex.toml`](examples/codex.toml) — Codex CLI config snippet
@@ -545,11 +556,9 @@ CLI subcommands. Off by default (`MUNKIREPORT_ENABLED=false`) — see
 [`docs/findings-middleware.md`](docs/findings-middleware.md) for configuration,
 behavior per tool category, and the CLI.
 
----
-
 ## Tools
 
-The server registers **205 tools** covering the full SimpleMDM API surface (including, within that total: 31 derived fleet-analytics tools, 16 MunkiReport tools, 16 Apple schema helper tools). Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
+The server registers **205 tools** in its static registry: 142 SimpleMDM API tools, 31 derived fleet-analytics tools, 16 MunkiReport tools and 16 Apple schema helper tools. Reads are always available; writes require `SIMPLEMDM_ALLOW_WRITES=true`. Every tool ships with MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) so compatible clients can render the correct confirmation UI.
 
 Apple schema helpers (`search_apple_device_management_schemas`, `get_apple_device_management_schema`, `validate_apple_payload`, `build_mobileconfig`, `build_custom_declaration_payload`, plus convenience builders for Wi-Fi, restrictions, SCEP/certificates, VPN, web clips, content filters, FileVault escrow, firewall, passcode, and software update settings) use `data/apple-device-management/schema-cache.json`, generated from Apple's public `apple/device-management` YAML schemas, with curated fallback data for high-value payloads. They do not call the third-party Apple Profile Builder site at runtime. See [`docs/apple-schema-helpers.md`](docs/apple-schema-helpers.md) for the search -> validate/build -> create SimpleMDM profile/declaration workflow and [`data/apple-device-management/README.md`](data/apple-device-management/README.md) for cache refresh/maintenance details.
 
@@ -616,6 +625,7 @@ The server ships workflow **prompts** — templated starting points selectable f
 - Assignment Groups, Device Groups: read
 - Enrollment, DEP servers/devices: read
 - Scripts & script jobs, Custom Attributes, Account: read
+- Device Secrets (optional): only for `show_secrets: true` on `list_devices` / `get_device`. Remote HTTP callers can never request it.
 
 **With writes enabled** — add whichever write domains you need (each gates its own tools):
 - Devices: write (lock, wipe, sync, restart, shutdown, lost mode, OS update, inventory refresh, activation-lock disable, push message)
@@ -635,41 +645,49 @@ Start with read-only. Add write permissions only if you need them, and only for 
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SIMPLEMDM_API_KEY` | Yes | — | SimpleMDM API key |
+| `SIMPLEMDM_API_KEY` | Yes, unless `LOCAL_APP_MODE=true` is set | — | SimpleMDM API key |
 | `SIMPLEMDM_ALLOW_WRITES` | No | `false` | Set `true` to enable write actions. Off by default. |
 | `SIMPLEMDM_TIMEOUT_MS` | No | `30000` | Per-request timeout in milliseconds. Requests that exceed this are aborted. |
-| `SIMPLEMDM_MAX_RETRIES` | No | `3` | Retry count for `429` and `5xx` responses. Uses Retry-After when present, otherwise exponential backoff. |
+| `SIMPLEMDM_MAX_RETRIES` | No | `3` | Retry count. A `429` is retried for every method; `5xx` and timeouts only for GET, HEAD, PUT and DELETE, so POST and PATCH are tried once (a retry could repeat a write). Uses Retry-After (capped at 30 s) when present, otherwise exponential backoff. |
 | `SIMPLEMDM_MAX_PAGES` | No | `200` | Safety cap on pagination (all list tools, fleet-analytics tools, resources). Each page fetches 100 records, so `200` = 20,000 max. Raise for very large fleets. |
 | `SIMPLEMDM_CACHE_TTL_MS` | No | `300000` | In-memory cache TTL in milliseconds (default 5 min). All list endpoints and fleet-iteration results are cached; write operations automatically invalidate affected entries. Set to `0` to disable caching. |
-| `SIMPLEMDM_TOOL_ALLOWLIST` | No | *(all tools)* | Comma-separated tool names or `*` globs (e.g. `check_for_update,get_fleet_summary,get_*`) to expose; everything else is hidden from `tools/list` and refused by `tools/call`. The full catalog is ~24k tokens of schema — use this with local models (Ollama/OpenCode) that cannot ingest it in time. Unmatched patterns are reported on stderr at startup. |
-| `SIMPLEMDM_TOOL_DENYLIST` | No | *(none)* | Comma-separated tool names or `*` globs to hide, applied after `SIMPLEMDM_TOOL_ALLOWLIST`. Not set by default, so the report tools are available over Fly; add names to hide them for everyone. |
-| `MCP_TRANSPORT` | No | `stdio` | Set `http` to serve MCP over Streamable HTTP (remote mode) instead of stdio. Requires `MCP_HTTP_TOKEN` and/or `MCP_HTTP_TOKENS`. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
+| `SIMPLEMDM_TOOL_ALLOWLIST` | No | *(all tools)* | Comma-separated tool names or `*` globs (e.g. `check_for_update,get_fleet_summary,get_*`) to expose; everything else is hidden from `tools/list` and refused by `tools/call`. The full catalog is 205 tools, a lot of schema for a small model — use this with local models (Ollama/OpenCode) that cannot ingest it in time. Unmatched patterns are reported on stderr at startup. |
+| `SIMPLEMDM_UPDATE_TOKEN` / `SIMPLEMDM_UPDATE_REPO` | No | *(unset)* / `hov172/SimpleMDM-MCP` | GitHub token (read access) so `check_for_update` can see releases of a private fork, and an override for the repo it checks. |
+| `SIMPLEMDM_TOOL_DENYLIST` | No | *(none)* | Comma-separated tool names or `*` globs to hide, applied after `SIMPLEMDM_TOOL_ALLOWLIST`. Not set by default, so the report tools are available over Fly; add names to hide them for everyone. MCP resources (`simplemdm://...`) follow the same lists: a resource is hidden when a tool it reads is disabled. |
+| `MCP_TRANSPORT` | No | `stdio` | Set `http` to serve MCP over Streamable HTTP (remote mode) instead of stdio. Requires `MCP_HTTP_TOKEN`, `MCP_HTTP_TOKENS`, or `MCP_ADMIN_TOKEN` with server-side accounts. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
 | `MCP_HTTP_TOKEN` | HTTP mode | — | One shared bearer token (min 32 chars) for `POST /mcp`; appears in logs as `default`. |
 | `MCP_PUBLIC_URL` | No | `https://<app>.fly.dev` on Fly | Base URL in report download links (`/dl/...`). |
 | `MCP_DOWNLOAD_TTL_SECONDS` | No | `900` | Report download link lifetime in seconds (60 to 3600). |
 | `MCP_HTTP_RATE_LIMIT` | No | `120` | Remote (HTTP) requests per minute per token; `0` disables. Over the limit gets `429` + `Retry-After`. |
 | `MCP_HTTP_AUTH_FAIL_LIMIT` | No | `10` | Wrong bearer attempts per minute per source address before further wrong attempts get `429` (plus a global budget of 10x that); correct tokens are never throttled by failures; `0` disables. |
 | `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |
-| `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Each person can be revoked separately; logs show the name. |
+| `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Copied into the server account store on a start with no account file, only when `MCP_ADOPT_TOKENS=1` is set (otherwise the server refuses to start in that state); after that, editing it neither adds nor revokes anyone (see Server-side accounts in [`docs/fly-deploy.md`](docs/fly-deploy.md)). Logs show the name. |
+| `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
+| `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts` and `/admin/settings` and makes the admin page keep the people list on the server. Guard it like the admin page. |
+| `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). The file must be named `.accounts.json` or live outside `reports/`, because the report tools only hide that name. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
 | `SIMPLEMDM_CONFIRM_MODE` | No | `on` | `off` lets high/critical write tools execute without a confirm token (read per call; logs a stderr warning at startup when writes are enabled). See [Write safety](#write-safety). |
-| `SIMPLEMDM_CONFIRM_TTL_SECONDS` | No | `120` | Confirm-token lifetime in seconds; invalid values fall back to `120` with a stderr warning. |
+| `SIMPLEMDM_CONFIRM_TTL_SECONDS` | No | `120` | Confirm-token lifetime in seconds; invalid values fall back to `120` with a stderr warning, and values above `600` are capped at `600`. |
 | `MCP_WRITE_AUDIT_DIR` | No | `audit_log` | Directory for the write-safety JSONL audit trail (relative paths resolve under the install root). |
 | `SIMPLEMDM_API_URL` | No | `https://a.simplemdm.com/api/v1` | Read only by `scripts/fly-setup.*` and `scripts/admin-ui.mjs` (testing only; leave unset). The server itself always uses the SimpleMDM API base URL built into `src/simplemdm-client.ts`. |
 | `FLY_APP` | Admin UI | — | Fly app name for `scripts/admin-ui.mjs`. |
-| `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin UI. |
-| `ADMIN_UI_PORT` | No | `47300` | Local admin UI port. Unset: tries 47300, then any free port; an explicit value never falls back. |
+| `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin page. |
+| `ADMIN_UI_PORT` | No | `47300` | Local admin page port. Unset: tries 47300, then any free port; an explicit value never falls back. |
 | `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. |
-| `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin UI and `scripts/fly-users.*`. For the admin UI it ranks below `--users-file PATH` and above the choice saved from the page (`scripts/fly-users.*` ignore the saved choice). |
-| `FLY_ADMIN_SETTINGS_FILE` | No | `reports/fly-admin-settings.json` | Where the admin UI remembers the people list file chosen on its page. |
-| `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin UI stores the tool allow/deny lists. |
-| `FLY_LIMITS_FILE` | No | `reports/fly-limits.json` | Where the admin UI stores the remote request limits. |
-| `FLY_RETENTION_FILE` | No | `reports/fly-retention.json` | Where the admin UI stores the automatic report deletion setting. |
+| `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin page and `scripts/fly-users.*`. For the admin page it ranks below `--users-file PATH` and above the choice saved from the page (`scripts/fly-users.*` ignore the saved choice). |
+| `FLY_ADMIN_SETTINGS_FILE` | No | `reports/fly-admin-settings.json` | Where the admin page remembers the people list file chosen on its page. |
+| `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin page stores the tool allow/deny lists. |
+| `FLY_LIMITS_FILE` | No | `reports/fly-limits.json` | Where the admin page stores the remote request limits. |
+| `FLY_RETENTION_FILE` | No | `reports/fly-retention.json` | Where the admin page stores the automatic report deletion setting. |
+| `MCP_REPORTS_DIR` | No | `reports/` in the install | Where every report tool writes and the file tools read. See [`docs/fly-deploy.md`](docs/fly-deploy.md). |
+| `MCP_REPORTS_MIN_FREE_MB` | No | `100` | A remote report run is refused when the reports volume has less free space than this. |
+| `MCP_ARCHIVE_MAX_MB` | No | `100` | Largest folder archive a download link will build. |
+| `SIMPLEMDM_TEST_MODE` | No | *(unset)* | Tests only: `true` stops the server from starting itself when its module is imported. |
 | `MCP_REPORTS_MAX_AGE_DAYS` | No | `0` (off) | Fly secret set by the admin page: delete report run folders older than this many days. |
 | `MCP_REPORTS_KEEP_LATEST` | No | `3` | Fly secret set by the admin page: always keep this many newest runs of each kind. |
 | `SIMPLEMDM_FLEET_CONCURRENCY` | No | `8` | Worker count for fleet-iteration analytics tools. Lower (`4`) if you see 429s; raise (`16`) only if your tenant tolerates it. |
 | `MAC_OS_ELIGIBILITY_OVERRIDE` | No | — | JSON object mapping model-prefix → max-macOS-major. Patches the built-in support table used by `get_os_eligibility` without redeploying. Example: `{"Mac16,":15,"MacBookPro18,":15}`. |
-| `CURRENT_SUPPORTED_OS_OVERRIDE` | No | — | JSON object overriding the currently-shipping major per platform (used as the OS-lag baseline by `get_compliance_violators`). Example: `{"mac":26,"ios":26,"ipad":26}`. Update on each Apple major release. |
+| `CURRENT_SUPPORTED_OS_OVERRIDE` | No | — | JSON object overriding the currently-shipping major per platform (used as the OS-lag baseline by `get_compliance_violators`). Example: `{"mac":27,"ios":27,"ipad":27}`. Update on each Apple major release. |
 | `LOCAL_APP_MODE` | No | `false` | Set `true` to route bridged requests through the optional Report-SimpleMDM local app bridge. Only the bridged tools work **without** `SIMPLEMDM_API_KEY` (`get_fleet_summary`, `get_security_posture`, the `get_munkireport_*` tools, and the filevault report resource) — all other tools still call the SimpleMDM API directly and require the key. |
 | `LOCAL_APP_BASE_URL` | No | `http://127.0.0.1:49552` | Base URL of the local app bridge (used only when `LOCAL_APP_MODE=true`). |
 | `LOCAL_APP_TOKEN` | No | — | Bearer token for the local app bridge. **Required** when `LOCAL_APP_MODE=true`. |
@@ -698,7 +716,7 @@ live in [`docs/claude-code-permissions.md`](docs/claude-code-permissions.md), wi
 
 ## Security
 
-**Your API key stays on your machine.** It is stored in `claude_desktop_config.json` and used only by the MCP server process running locally. It is never sent to Anthropic.
+**Your API key stays on your machine.** It is stored in `claude_desktop_config.json` and used only by the MCP server process running locally. It is never sent to Anthropic. In remote (Fly) mode the SimpleMDM key is a Fly secret, shared by every token holder; see [`SECURITY.md`](SECURITY.md) "Running it remotely".
 
 **Fleet data goes through Anthropic.** The questions you ask and the tool results Claude receives — including device names, serial numbers, OS versions, and group names — are processed by Anthropic's servers as part of the conversation. Review [Anthropic's privacy policy](https://www.anthropic.com/privacy) for your compliance requirements. Teams and Enterprise plans have additional data privacy agreements.
 
@@ -708,7 +726,7 @@ live in [`docs/claude-code-permissions.md`](docs/claude-code-permissions.md), wi
 
 **Input is validated server-side.** Every tool call is checked against its declared JSON schema for required fields and primitive types before dispatch, and every URL path segment is validated + `encodeURIComponent`-encoded to block path traversal or query injection via tool arguments.
 
-**Network calls are hardened.** All upstream requests enforce a timeout (default 30s) with automatic retry and exponential backoff on `429` / `5xx`. Upstream error bodies are truncated before being surfaced to the client so large payloads can't leak through.
+**Network calls are hardened.** All upstream requests enforce a timeout (default 30s) with automatic retry and exponential backoff on `429`, and on `5xx` and timeouts for GET, HEAD, PUT and DELETE only. Upstream error bodies are truncated before being surfaced to the client so large payloads can't leak through.
 
 **For environments with strict data requirements** — healthcare, government, finance — use Claude for Enterprise with a BAA or DPA in place before connecting fleet data, or consult your compliance team first.
 
@@ -730,8 +748,8 @@ How the server behaves on common API responses:
 | `403 Forbidden` | Surfaced as an error — API key lacks the required permission domain for that tool |
 | `404 Not Found` | Returned as an error with the resource identifier |
 | `429 Too Many Requests` | Retried automatically with Retry-After / exponential backoff (up to `SIMPLEMDM_MAX_RETRIES`) |
-| `5xx` | Retried automatically with exponential backoff; surfaced as an error only if retries exhausted |
-| Timeout | Aborted after `SIMPLEMDM_TIMEOUT_MS` (default 30s) and retried |
+| `5xx` | GET, HEAD, PUT and DELETE are retried with exponential backoff; POST and PATCH are tried once. Surfaced as an error only if retries are exhausted |
+| Timeout | Aborted after `SIMPLEMDM_TIMEOUT_MS` (default 30s); retried for GET, HEAD, PUT and DELETE only |
 
 **Tips for large fleets**
 - Prefer `get_fleet_summary` over `list_devices` for posture/KPI questions — it's one call.
@@ -762,6 +780,19 @@ How the server behaves on common API responses:
 **Write action returns 403**
 - The API key lacks the required permission domain. Check the tool's domain in the per-domain tables in [docs/tools.md](docs/tools.md) and update the key's permissions in SimpleMDM.
 
+**Tools missing, or the server cannot find its settings**
+- A `.env` file is read only by Docker `--env-file` and the report command line, not by `node dist/index.js`. For a local client, put the keys in the client's `env` block.
+- `Cannot find dist/index.js`: run `npm run build`. Node must be 22 or later.
+
+**Garbled or no output over stdio**
+- MCP uses stdout, so logs go to stderr. Look in the client's MCP log, not the terminal.
+
+**A write is refused with an audit-log error**
+- High and critical writes need a writable audit log. Set `MCP_WRITE_AUDIT_DIR` to a folder the server can write to.
+
+**"Confirm token" rejected**
+- Tokens are single-use, expire after 120 seconds (`SIMPLEMDM_CONFIRM_TTL_SECONDS`, at most 600), and must be sent with exactly the same arguments as the plan. Over HTTP only the account that asked for the plan can use it.
+
 ---
 
 ## Changelog
@@ -775,18 +806,3 @@ See [CHANGELOG.md](CHANGELOG.md) for release history.
 [MIT](LICENSE) © Jay Ayala ([@hov172](https://github.com/hov172))
 
 ---
-
-## 🌐 Connect With Me
-- [GitHub](https://github.com/hov172)  
-- [PowerShell Gallery](https://www.powershellgallery.com/profiles/hov172)  
-- 📨 Slack: **@Hov172**  
-- 🕹️ Discord: **Jay172_**  
-- [LinkedIn](https://www.linkedin.com/in/jesus-a-785bb616?trk=people-guest_people_search-card)  
-- 🐦 [Twitter / X (@AyalaSolutions)](https://twitter.com/AyalaSolutions)  
-- <a href="https://bsky.app/profile/ayalasolutions.bsky.social"><img src="https://raw.githubusercontent.com/bluesky-social/social-app/main/assets/logo.png" width="20" alt="Bluesky Logo"></a> [@AyalaSolutions](https://bsky.app/profile/ayalasolutions.bsky.social)  
-- [![Buy Me A Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/hov172)  
-- 📧 *Contact via GitHub, Social accounts issues or discussions*  
-
----
-
-⭐ *If you find my tools useful, consider giving them a star to support future development!*

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync, mkdtempSync } from "node:fs";
+import { existsSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const find = (cands: string[]) =>
   cands.find((c) =>
@@ -42,10 +43,12 @@ export function renderReportPdf(opts: {
     };
   }
 
-  const styleFile = join(mkdtempSync(join(tmpdir(), "head-")), "head.html");
+  const styleDir = mkdtempSync(join(tmpdir(), "head-"));
+  const styleFile = join(styleDir, "head.html");
   writeFileSync(styleFile, headHtml);
 
-  const pandoc = spawnSync("pandoc", [mdPath, "-s", "-H", styleFile, "-o", htmlPath]);
+  const pandoc = spawnSync("pandoc", ["-f", "markdown-raw_html", mdPath, "-s", "-H", styleFile, "-o", htmlPath]);
+  rmSync(styleDir, { recursive: true, force: true }); // the style file is only needed while pandoc runs
   if (pandoc.status === 0) {
     produced.push(htmlPath);
   } else {
@@ -80,7 +83,7 @@ export function renderReportPdf(opts: {
     "--disable-gpu",
     "--no-pdf-header-footer",
     `--print-to-pdf=${pdfPath}`,
-    `file://${htmlPath}`,
+    pathToFileURL(resolve(htmlPath)).href, // absolute and URL-encoded; a relative or spaced path breaks file://
   ]);
 
   if (pdf.status === 0) {
@@ -96,7 +99,7 @@ export function mdToDocx(mdPath: string, docxPath: string): { ok: boolean; reaso
   if (spawnSync("pandoc", ["--version"], { stdio: "ignore" }).status !== 0) {
     return { ok: false, reason: "pandoc not found" };
   }
-  const res = spawnSync("pandoc", [mdPath, "-o", docxPath]);
+  const res = spawnSync("pandoc", ["-f", "markdown-raw_html", mdPath, "-o", docxPath]);
   return res.status === 0
     ? { ok: true }
     : { ok: false, reason: "pandoc docx conversion failed" };

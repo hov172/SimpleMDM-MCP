@@ -4,6 +4,7 @@
 
 import { compareVersions } from "./sofa-eval.js";
 import type { DeviceRecord, NormalizedApp, AssignedProfileInfo } from "./inventory.js";
+import { mdEsc } from "../engine/markdown.js";
 
 const onOff = (v: boolean | null | undefined): string => (v === true ? "on" : v === false ? "off" : "");
 const join = (xs: string[] | null | undefined): string => (xs ?? []).join(" | ");
@@ -210,7 +211,6 @@ export function inventoryFindings(
   return out;
 }
 
-const mdEsc = (v: unknown): string => String(v ?? "").replace(/\|/g, "\\|");
 
 function mdTable(cols: string[], rows: Record<string, unknown>[]): string {
   if (!rows.length) return "_none_";

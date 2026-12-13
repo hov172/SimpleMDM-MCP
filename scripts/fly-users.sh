@@ -11,7 +11,10 @@
 #   FLY_APP=<app> scripts/fly-users.sh list           names only
 #   FLY_APP=<app> scripts/fly-users.sh apply          push the registry to Fly again
 #
-# Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path).
+# Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path). add/remove/apply need FLY_USERS_LEGACY=1.
+# NOT for any server that has started once on 0.42.0 or later (it keeps its own people list): there, add and
+# remove here change only MCP_HTTP_TOKENS, which the server ignores after its first start, so "remove"
+# does not revoke anyone. Use the admin page or /admin/accounts instead (docs/fly-deploy.md).
 set -euo pipefail
 
 APP="${FLY_APP:?set FLY_APP to your Fly app name}"
@@ -24,7 +27,7 @@ mkdir -p "$(dirname "$REG")"
 touch "$REG"
 chmod 600 "$REG"
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 require_name() {
   [[ "${1:-}" =~ $NAME_PATTERN ]] || { echo "Name must be letters, digits, - or _ (max 32)." >&2; exit 2; }
@@ -35,7 +38,7 @@ token_for() { grep -m1 "^$1:" "$REG" | cut -d: -f2-; }
 apply() {
   if [[ -s "$REG" ]]; then
     # via stdin so tokens never appear in the process list
-    printf 'MCP_HTTP_TOKENS="%s"\n' "$(paste -sd, "$REG")" | "$FLY" secrets import -a "$APP" >/dev/null
+    printf 'MCP_HTTP_TOKENS="%s"\n' "$(grep -v '^$' "$REG" | paste -sd, -)" | "$FLY" secrets import -a "$APP" >/dev/null
     echo "Applied $(wc -l < "$REG" | tr -d ' ') token(s) to $APP (app restarted)."
   else
     "$FLY" secrets unset -a "$APP" MCP_HTTP_TOKENS >/dev/null
@@ -51,11 +54,25 @@ connect_command() {
   echo "  claude mcp add --scope user --transport http simplemdm-fly https://${APP}.fly.dev/mcp --header \"Authorization: Bearer $(token_for "$1")\""
 }
 
+case "${1:-}" in add|remove|apply)
+  # This script only edits MCP_HTTP_TOKENS, which a server on 0.42.0 or later copies into its own people
+  # list once, on its first start, and ignores afterwards. It cannot see that list, so after the first
+  # start "remove" would report success while the person still connects. Refuse unless asked explicitly.
+  if [[ "${FLY_USERS_LEGACY:-}" != "1" ]]; then
+    echo "Refusing: this script cannot add or revoke anyone on a server that has already started on 0.42.0 or later" >&2
+    echo "(it keeps its own people list). Use the admin page or /admin/accounts (docs/fly-deploy.md)." >&2
+    echo "Only for the very first deploy, before the server has ever started, set FLY_USERS_LEGACY=1." >&2
+    exit 1
+  fi
+  echo "Note: FLY_USERS_LEGACY=1. This edits MCP_HTTP_TOKENS only; a server that has started once ignores it." >&2 ;;
+esac
 case "${1:-}" in
   add)
     require_name "${2:-}"
     [[ -z "$(token_for "$2")" ]] || { echo "\"$2\" already exists; use show, or remove first." >&2; exit 1; }
-    echo "$2:$(openssl rand -hex 32)" >> "$REG"
+    tok="$(openssl rand -hex 32 2>/dev/null || od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    [[ ${#tok} -eq 64 ]] || { echo "Could not generate a token (need openssl or /dev/urandom)." >&2; exit 1; }
+    echo "$2:$tok" >> "$REG"
     apply
     connect_command "$2"
     ;;
@@ -71,7 +88,7 @@ case "${1:-}" in
     mv "$REG.tmp" "$REG"
     chmod 600 "$REG"
     apply
-    echo "\"$2\" revoked."
+    echo "\"$2\" removed from MCP_HTTP_TOKENS. This does NOT revoke access on a server that has started once: use the admin page."
     ;;
   list)  cut -d: -f1 "$REG" ;;
   apply) apply ;;

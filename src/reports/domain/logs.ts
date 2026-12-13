@@ -1,4 +1,5 @@
 // Pure helpers for the logs-audit engine. No network, no fs.
+import { mdEsc } from "../engine/markdown.js";
 
 // "MM/DD/YY HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SS". Same wall-clock, NO timezone
 // shift and NO UTC claim (the /logs API does not stamp an offset). "" if unparseable.
@@ -317,7 +318,7 @@ export function renderDetailedReport(bundles: any[], securityEval: any[] | null,
   const detail = opts.detail ?? "summary";
   const out: string[] = [];
   const P = (x = "") => out.push(x);
-  const cell = (v: unknown) => String(v ?? "").replace(/\|/g, "\\|");
+  const cell = mdEsc;
   const onoff = (v: unknown) => (v === true ? "enabled" : v === false ? "disabled" : "unknown");
   const evBySerial = new Map((securityEval || []).map((e: any) => [e.serial, e]));
   const hasInventory = bundles.some((b) => b.apps || b.profiles || b.users);

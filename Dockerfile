@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1.7
-# For fully reproducible builds, pin the base image by digest, e.g.
-#   FROM node:26-alpine@sha256:<digest> AS build
-# Resolve the current digest with: docker buildx imagetools inspect node:26-alpine
+# The base image is pinned by digest so a rebuild gets the same bytes. A pin does not receive
+# security updates by itself: refresh it now and then with
+#   docker buildx imagetools inspect node:26-alpine     (copy the top-level Digest)
+# and rebuild with --build-arg NODE_IMAGE=node:26-alpine@sha256:<digest>, or edit the line below.
+ARG NODE_IMAGE=node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
 
-FROM node:26-alpine AS build
+FROM ${NODE_IMAGE} AS build
 
 WORKDIR /app
 
@@ -21,7 +23,7 @@ COPY data ./data
 RUN npm run build
 RUN npm prune --omit=dev
 
-FROM node:26-alpine
+FROM ${NODE_IMAGE}
 
 # Override at build time. Recommended: derive from package.json so the
 # example never goes stale:
@@ -44,11 +46,13 @@ COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/data ./data
 
 # Optional report toolchain. The MCP server (dist/index.js) does NOT need any of
-# this; it lets `node scripts/logs-audit.mjs --format all` render the dossier
+# this; it lets `node dist/reports/cli.js logs --format all` render the dossier
 # in-container: pandoc (md→html/docx), WeasyPrint (html→pdf with footer page
 # numbers), plus base fonts. Bundling the host-side audit scripts too.
 RUN apk add --no-cache pandoc-cli weasyprint font-dejavu fontconfig su-exec
-COPY --chown=node:node scripts ./scripts
+# Only what the server runs: the shared libs and the two helper scripts. Setup and admin scripts stay out of the image.
+COPY --chown=node:node scripts/lib ./scripts/lib
+COPY --chown=node:node scripts/csv-to-xlsx.py scripts/bundle-zip.py ./scripts/
 
 # The report tools (run_fleet_audit / run_device_logs_audit / run_inventory_report)
 # write under /app/reports; /app itself is root-owned, so pre-create it for the

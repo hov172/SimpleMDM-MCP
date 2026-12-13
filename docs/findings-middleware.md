@@ -2,7 +2,7 @@
 
 The findings middleware turns eligible MCP tool calls into MunkiReport findings
 automatically, without a human running `run_fleet_audit --publish` by hand. It
-implements PRD Phase 4 (`SimpleMDM_MCP_MunkiReport_Findings_Platform_PRD_SDS_v4`
+implements PRD Phase 4 (`SimpleMDM_MCP_MunkiReport_Findings_Platform_PRD_SDS_v4` (an external document, not in this repo)
 §6-8, §12) scoped to this repo only — no MunkiReport-php schema, route, or
 widget changes; findings still use the existing 3-value severity model
 (`danger`/`warning`/`info`) and travel over the same `push_munkireport_findings`
@@ -19,7 +19,7 @@ After every tool call succeeds (or, for action tools, fails against the real
 SimpleMDM API), the middleware checks the tool's entry in the internal manifest
 (`src/findings/toolManifest.ts`, one entry per registered tool) and, if
 eligible, builds `McpFinding[]` and pushes them via the same ingest path
-`push_munkireport_findings` uses — `source: mcp_auto_<toolName>`,
+`push_munkireport_findings` uses — `source: mcp_auto_<toolName>` (plus an arguments suffix when the call used non-default arguments),
 `replace: true` (so repeated calls reflect current state instead of piling up
 duplicates). A publish failure never affects the tool's own response to the
 caller — it's logged (and optionally queued for retry, see below), not thrown.

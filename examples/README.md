@@ -11,6 +11,7 @@ Sample MCP client configurations and a query cookbook for SimpleMDM-MCP.
 | [`claude-desktop-with-munkireport.json`](claude-desktop-with-munkireport.json) | Adds MunkiReport enrichment so `get_munkireport_*` tools resolve to your MR instance. See the short setup in [README.md](../README.md#munkireport-setup). |
 | [`claude-code-add.sh`](claude-code-add.sh) | One-line `claude mcp add` invocation. |
 | [`codex.toml`](codex.toml) | Codex CLI MCP server configuration. |
+| [`claude-desktop-docker.json`](claude-desktop-docker.json) | Claude Desktop config running the Docker image with writes off; flip one flag to enable them. |
 | [`opencode.json`](opencode.json) | OpenCode config: Ollama local-model provider + SimpleMDM MCP server (Docker). |
 | [`docker-run.sh`](docker-run.sh) | `docker run` with version-tagged build. |
 | [`query-cookbook.md`](query-cookbook.md) | 30+ example natural-language queries grouped by intent — copy/paste into Claude. |
@@ -150,7 +151,7 @@ ChatGPT's custom connectors require an **HTTPS URL** (SSE or streamable-HTTP tra
 ```bash
 pip install mcp-proxy
 
-SIMPLEMDM_API_KEY=your-api-key-here \
+read -rs SIMPLEMDM_API_KEY && export SIMPLEMDM_API_KEY   # typed, not echoed, not in history
 mcp-proxy --sse-port 8080 -- \
   node /absolute/path/to/SimpleMDM-MCP/dist/index.js
 ```
@@ -171,6 +172,7 @@ Available on ChatGPT **Pro, Business, Enterprise, and Edu** plans:
 
 **Notes:**
 - Anyone with the URL can call your fleet tools. Put the proxy behind authentication or an IP-restricted tunnel — don't expose it publicly.
+- Through a stdio bridge every caller is treated as local: `show_secrets` is allowed, and the per-person tokens, rate limits and remote read-only default of the Fly deployment do not apply. Use a read-only key without Device Secrets and put real authentication in front of the bridge, or use the Fly deployment.
 - ChatGPT caches connector schemas; if you add/remove tools, refresh the connector in Settings.
 - If your ChatGPT plan doesn't expose developer-mode connectors, you can still use the MCP server from the **ChatGPT Apps SDK** or through any agent framework that supports MCP (LangChain, Mastra, OpenAI Agents SDK, etc.).
 
@@ -231,7 +233,7 @@ These clients all take a local stdio server; only the wrapper JSON differs. Repl
 Notes that apply to all of them:
 
 - **Secrets stay out of the client config.** `--env-file …/.env` keeps the API key in the repo's `.env`; if a client cannot run Docker with an env file, use its `env` block with `SIMPLEMDM_API_KEY` and the `node …/dist/index.js` command instead.
-- **Small or local models:** add `"-e", "SIMPLEMDM_TOOL_ALLOWLIST=check_for_update,get_fleet_summary,list_devices,get_device"` to `args` so the model is not handed the full 200+ tool catalog (see the OpenCode section for why).
+- **Small or local models:** add `"-e", "SIMPLEMDM_TOOL_ALLOWLIST=check_for_update,get_fleet_summary,list_devices,get_device"` to `args` so the model is not handed the full catalog (205 tools) (see the OpenCode section for why).
 - **Local models via Ollama** (Cline, Goose, Zed, Gemini CLI and others can point at Ollama; Cursor/Windsurf/VS Code Copilot generally cannot): do steps 1–3 of the [OpenCode + Ollama](#opencode--ollama-local-models) section first — pull a model that emits structured tool calls, start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_KEEP_ALIVE=-1`, and put the allowlist on the Docker command. Then set the client's model provider to `http://localhost:11434/v1` (OpenAI-compatible) or its native Ollama option. The model limits measured there apply regardless of client: qwen3:14b worked, qwen2.5:7b wrote calls as text, qwen3:4b never finished, and a turn is minutes, not seconds, on a 16 GB laptop.
 - **Tools "not visible" to the model:** check whether the client wraps MCP tools behind a code-execution tool (OpenCode's `codemode`) or requires enabling each server; that was the whole problem with OpenCode, not the server.
 - **Writes** stay off unless `SIMPLEMDM_ALLOW_WRITES=true` is in the env; the confirm-token flow is ordinary tool calls and works in every client.

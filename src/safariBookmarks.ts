@@ -26,7 +26,8 @@ export interface BookmarkInput {
 
 // Recursively map the caller's simple bookmark tree into Apple's bookmarks-item
 // dictionaries. Throws a clear, path-qualified error on any malformed item.
-function buildItems(items: unknown, path: string): Array<Record<string, unknown>> {
+function buildItems(items: unknown, path: string, depth = 0): Array<Record<string, unknown>> {
+  if (depth > 8) throw new Error(`${path}: folders are nested too deeply (limit 8).`);
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error(`${path}: must be a non-empty array of bookmarks.`);
   }
@@ -42,9 +43,12 @@ function buildItems(items: unknown, path: string): Array<Record<string, unknown>
       throw new Error(`${where} ("${b.title}"): provide exactly one of "url" or "folder".`);
     }
     if (hasUrl) {
-      return { Title: b.title, URL: b.url };
+      const url = (b.url as string).trim();
+      // Bookmarks are pushed to every device: only web links, never javascript: or file: URLs.
+      if (!/^https?:\/\/[^\s]+$/i.test(url)) throw new Error(`${where} ("${b.title}"): "url" must be a full http:// or https:// address.`);
+      return { Title: b.title, URL: url };
     }
-    return { Title: b.title, Folder: buildItems(b.folder, `${where}.folder`) };
+    return { Title: b.title, Folder: buildItems(b.folder, `${where}.folder`, depth + 1) };
   });
 }
 

@@ -52,7 +52,7 @@ sync-token header (`X-SimpleMDM-API-Key`) to authenticate against the
 [SimpleMDM-MunkiReport module](https://github.com/hov172/SimpleMDM-MunkiReport),
 which already stores that key. Session-authenticated reads never carry the key.
 Point `MUNKIREPORT_BASE_URL` only at a MunkiReport instance you operate and
-trust, ideally over HTTPS.
+trust, over `https://` (the server does not enforce it, and an `http://` URL would send the SimpleMDM key in clear).
 
 If you suspect a key has been exposed:
 
@@ -65,12 +65,17 @@ If you suspect a key has been exposed:
 
 `MCP_TRANSPORT=http` exposes the server on the network, so treat the bearer tokens like passwords:
 
-- Use a read-only SimpleMDM key and give each person their own token (`MCP_HTTP_TOKENS`) so access can be revoked individually.
+- Use a read-only SimpleMDM key (every SimpleMDM write tool then answers `403`, the second lock; leave Device Secrets off), and give each person their own token (server-side accounts with `MCP_ADMIN_TOKEN`; `MCP_HTTP_TOKENS` only on older setups) so access can be revoked individually.
+- `MCP_ADMIN_TOKEN` can create, export and revoke every person: keep it in a password manager, not in shell history. The account file holds SHA-256 hashes of 256-bit random tokens, never the tokens, and exports are signed with a key derived from the admin token.
 - Remote callers are refused `show_secrets`, are read-only unless the operator sets `MCP_HTTP_ALLOW_WRITES=true`, and any tool can be hidden for everyone with `SIMPLEMDM_TOOL_DENYLIST` (tool lists are app-wide, not per person). The report tools are allowed remotely but a remote caller is confined to the `reports/` folder (symlinks are followed before the check). Their files are read back through `read_report_file` or signed `/dl/` links: HMAC-signed, bound to one file, valid 15 minutes by default, and wrong signatures are throttled like wrong tokens. Anyone holding a live link can fetch that file, and every token holder can read every report, including `run_config_backup` output.
-- Failed token attempts are logged (throttled, never with the attempted token) and counted: by default 10 wrong attempts per minute per address (plus a global budget of 10 times that) get `429`, and a valid token is never throttled by failures. Each token is also limited to 120 requests per minute (`MCP_HTTP_RATE_LIMIT`, `MCP_HTTP_AUTH_FAIL_LIMIT`; `0` turns a limit off).
-- Request bodies over 4 MiB get 413, invalid JSON gets a 400, and at most 25 sessions are open at once (idle ones expire after 30 minutes). Responses carry HSTS and `nosniff` headers; the Fly config caps concurrent requests per machine.
+- Failed token attempts are logged (throttled, never with the attempted token) and counted; wrong attempts and each token's request rate are limited (`MCP_HTTP_AUTH_FAIL_LIMIT`, `MCP_HTTP_RATE_LIMIT`; defaults in [`docs/fly-deploy.md`](docs/fly-deploy.md)), and a valid token is never throttled by failed attempts.
+- Oversized request bodies and invalid JSON are rejected, the number of open sessions is capped (25 in total, 8 per token, so one token cannot lock the others out) and idle ones expire (limits: [`docs/fly-deploy.md`](docs/fly-deploy.md)). Every response carries HSTS and `nosniff` headers; the Fly config caps concurrent requests per machine.
 - The admin page's report storage card runs fixed `fly ssh` and `fly volumes` commands: folder and file names must match strict patterns and appear in what the machine itself listed, deleting removes one named folder, and downloads (20 MB cap, size-checked) go to your own computer. Automatic deletion only removes `<kind>-<date>` run folders, never follows symlinks, and always keeps the newest runs of each kind.
 - The optional local admin page (`scripts/admin-ui.mjs`) binds to `127.0.0.1` only, needs a one-time link plus a terminal PIN (three wrong tries burn it), and can replace but never read back the SimpleMDM key.
 - Keep dependencies patched: CI runs `npm audit --omit=dev --audit-level=high`, and the example deploy workflow pins every action to a commit SHA.
+- Tool results include text written by other people (device and user names, log entries, report text), which can try to steer the model. The confirm token goes back to the same model, so it is not proof that a person approved; keep `MCP_HTTP_ALLOW_WRITES` off for shared use and keep your client's approval prompt on for write tools. See [`docs/write-safety.md`](docs/write-safety.md#what-the-gate-does-not-stop).
+- All remote callers share one SimpleMDM key, so a token holder can read everything that key can. Use a read-only key.
+- Admin endpoints and valid `/dl/` requests are not rate limited (only `/mcp` is); wrong tokens on them are throttled like wrong tokens on `/mcp`. The admin token must be 32 or more random characters (setup generates 64 hex).
+- Pass secrets to Fly over stdin (`fly secrets import`, as the setup scripts do), not on a command line, so they stay out of shell history and `ps`. See [`docs/fly-deploy.md`](docs/fly-deploy.md) for the steps, including what to do if a token leaks.
 - Tokens do not expire. Rotate them when someone leaves, or periodically.
 - Never commit tokens, `reports/`, or `.env`. See [`docs/fly-deploy.md`](docs/fly-deploy.md).

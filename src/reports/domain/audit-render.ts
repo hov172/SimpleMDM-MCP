@@ -1,13 +1,13 @@
 // Verbatim port of the legacy render lib's renderMarkdown function.
 // Exported as renderAuditMarkdown; produces the full-audit.md body.
 
+import { mdEsc } from "../engine/markdown.js";
 import {
   securityRows, needUpdateRows, groupBreakdownRows, allDeviceRows,
   vulnerabilityRows,
   type EvaluatedDevice, type CveDetailRow, type AuditSummary, type SofaTables,
 } from "./sofa-eval.js";
 
-const mdEsc = (v: unknown): string => String(v ?? "").replace(/\|/g, "\\|");
 
 function mdTable(cols: string[], rows: Record<string, unknown>[]): string {
   const head = `| ${cols.join(" | ")} |\n| ${cols.map(() => "---").join(" | ")} |`;
