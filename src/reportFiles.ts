@@ -112,8 +112,12 @@ const isCredentialsFileName = (name: string): boolean =>
   // Compared case-insensitively: on a case-insensitive volume another spelling opens the same file.
   [CREDENTIALS_FILE_NAME, ...(process.env.MCP_CREDENTIALS_FILE ? [basename(process.env.MCP_CREDENTIALS_FILE)] : [])].some(base => { const lower = name.toLowerCase(), want = base.toLowerCase(); return lower === want || lower.startsWith(`${want}.`); });
 
+/** The accounts file and its temp file, under the default name or MCP_ACCOUNTS_FILE's. */
+const isAccountsFileName = (name: string): boolean =>
+  [ACCOUNTS_FILE_NAME, ...(process.env.MCP_ACCOUNTS_FILE ? [basename(process.env.MCP_ACCOUNTS_FILE)] : [])].some(base => { const lower = name.toLowerCase(), want = base.toLowerCase(); return lower === want || lower === `${want}.tmp`; });
+
 export const isPrivateFileName = (name: string): boolean =>
-  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || isCredentialsFileName(name) || /^fly-users\.txt(?:\..*)?$/i.test(name) || /^fly-.+token\.txt$/.test(name);
+  isAccountsFileName(name) || isCredentialsFileName(name) || /^fly-users\.txt(?:\..*)?$/i.test(name) || /^fly-.+token\.txt$/.test(name);
 
 /** Like confineToReports, but not the reports folder itself: a run needs its own subfolder. */
 export function confineToSubfolder(input: string): string {

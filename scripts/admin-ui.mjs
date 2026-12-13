@@ -23,7 +23,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { registryLocationProblem } from "./registry-location.mjs";
@@ -49,7 +49,7 @@ const DEFAULT_KEEP_LATEST = 3;
 const MAX_RETENTION_DAYS = 3650;
 const MAX_KEEP_LATEST = 100;
 // Fixed command, no caller input: free space of the volume, then size, age and name of each report folder.
-const REMOTE_LIST = `sh -c 'cd /app/reports && df -Pk . | tail -n 1 && for d in */; do [ -d "$d" ] && printf "%s\\t%s\\t%s\\n" "$(du -sk "$d" | cut -f1)" "$(stat -c %Y "$d")" "\${d%/}"; done'`;
+export const REMOTE_LIST = `sh -c 'cd /app/reports && df -Pk . | tail -n 1 && for d in */; do [ -d "$d" ] && printf "%s\\t%s\\t%s\\n" "$(du -sk "$d" | cut -f1)" "$(stat -c %Y "$d")" "\${d%/}"; done; true'`;
 const PICKER_TIMEOUT_MS = 5 * 60 * 1000;
 const NO_MATCH = "__none__"; // placeholder that matches no tool, to override a fly.toml default with "empty"
 const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
@@ -250,6 +250,12 @@ function readTomlDefaults(path) {
   return defaults;
 }
 
+/** One `NAME = "value"` from fly.toml's [env], or undefined. */
+function readTomlEnv(path, name) {
+  if (!path || !existsSync(path)) return undefined;
+  return new RegExp(`^\\s*${name}\\s*=\\s*"([^"]*)"`, "m").exec(readFileSync(path, "utf8"))?.[1];
+}
+
 function readConcurrency(path) {
   if (!path || !existsSync(path)) return null;
   const block = /\[http_service\.concurrency\]([^[]*)/.exec(readFileSync(path, "utf8"));
@@ -379,16 +385,19 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
     const found = Array.isArray(list) ? list.find(v => v && v.name === VOLUME_NAME && VOLUME_ID.test(String(v.id))) : undefined;
     return found ? { id: String(found.id), sizeGb: Number(found.size_gb), region: String(found.region ?? "") } : null;
   };
+  // The write audit trail lives on the volume (fly.toml's MCP_WRITE_AUDIT_DIR, default audit_log): never list or delete it here.
+  const protectedFolders = () => new Set(["audit_log", basename(readTomlEnv(flyToml, "MCP_WRITE_AUDIT_DIR") ?? "audit_log")]);
   const storageSnapshot = async () => {
     const volume = await loadVolume();
     if (!volume) return { volume: null, maxGb: MAX_VOLUME_GB };
     const listed = await sshRun(REMOTE_LIST);
     const parsed = listed.ok ? parseStorage(listed.out) : undefined;
-    return parsed ? { volume, ...parsed, machine: "reachable", maxGb: MAX_VOLUME_GB } : { volume, machine: "unreachable", maxGb: MAX_VOLUME_GB };
+    return parsed ? { volume, ...parsed, folders: parsed.folders.filter(f => !protectedFolders().has(f.name)), machine: "reachable", maxGb: MAX_VOLUME_GB } : { volume, machine: "unreachable", maxGb: MAX_VOLUME_GB };
   };
   const deleteReportFolder = name =>
     serialized(async () => {
       if (typeof name !== "string" || !FOLDER_NAME.test(name)) return { status: 400, body: { error: "That is not a report folder name." } };
+      if (protectedFolders().has(name)) return { status: 400, body: { error: "That folder holds the write audit trail and cannot be deleted here." } };
       const before = await storageSnapshot();
       if (before.machine !== "reachable") return { status: 502, body: { error: "Could not reach the app's machine to delete. It may still be starting; try again in a few seconds." } };
       if (!before.folders.some(folder => folder.name === name)) return { status: 404, body: { error: "No such report folder." } };

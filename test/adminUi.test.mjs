@@ -6,7 +6,7 @@ import { createServer as createHttpServer, request } from "node:http";
 import { rmSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createAdminServer, parseArgs, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
+import { createAdminServer, REMOTE_LIST, parseArgs, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
 
 const KEY = "k".repeat(48);
 const FAKE_FLY = `#!/usr/bin/env bash
@@ -1859,4 +1859,43 @@ test("a failed roster lookup is an error, never an empty list of people", async 
   try {
     assert.equal((await page.call("GET", "/api/users")).status, 502);
   } finally { await page.admin.close(); broken.closeAllConnections(); broken.close(); }
+});
+
+test("storage: the write audit trail is never listed and cannot be deleted from the page", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(join(sb.dir, "folders"), folderLines([[10, 1700000000, "inventory-old"], [20, 1700000001, "audit_log"]]));
+    assert.deepEqual((await call("GET", "/api/storage")).json().folders.map(f => f.name), ["inventory-old"]);
+    const res = await call("DELETE", "/api/storage/folder?name=audit_log");
+    assert.equal(res.status, 400);
+    assert.ok(!existsSync(join(sb.dir, "removed.log")), "nothing was removed");
+  } finally { await admin.close(); }
+});
+
+test("storage: a configured audit folder name from fly.toml is protected too", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    writeFileSync(sb.flyToml, 'app = "x"\n[env]\n  MCP_WRITE_AUDIT_DIR = "/app/reports/writes-trail"\n');
+    writeFileSync(join(sb.dir, "folders"), folderLines([[20, 1700000001, "writes-trail"]]));
+    assert.equal((await call("DELETE", "/api/storage/folder?name=writes-trail")).status, 400);
+    assert.ok(!existsSync(join(sb.dir, "removed.log")));
+  } finally { await admin.close(); }
+});
+
+test("storage: the folder listing command succeeds on a volume with no report folders", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "empty-vol-"));
+  const out = execFileSync("sh", ["-c", REMOTE_LIST.replace("/app/reports", dir)], { encoding: "utf8" });
+  assert.match(out, /\d+\s+\d+\s+\d+/, "the df line is still printed");
+  rmSync(dir, { recursive: true });
+});
+
+test("a custom MCP_ACCOUNTS_FILE name is private too", async () => {
+  const { isPrivateFileName } = await import("../dist/reportFiles.js");
+  process.env.MCP_ACCOUNTS_FILE = "/somewhere/people-db.json";
+  try {
+    assert.equal(isPrivateFileName("people-db.json"), true);
+    assert.equal(isPrivateFileName("PEOPLE-DB.json.tmp"), true);
+    assert.equal(isPrivateFileName("report.md"), false);
+  } finally { delete process.env.MCP_ACCOUNTS_FILE; }
 });
