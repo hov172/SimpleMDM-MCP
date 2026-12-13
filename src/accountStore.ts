@@ -61,6 +61,7 @@ const sha256 = (value: string): Buffer => createHash("sha256").update(value).dig
 export class AccountStore {
   private accounts: readonly Account[] = [];
   private mtimeMs = -1;
+  private unreadable = false; // the file changed on disk and cannot be read: writing now would replace it with a stale list
   private loadedOnce = false; // a deleted file resets mtimeMs, so "have we ever loaded" needs its own flag
 
   constructor(readonly file: string) {
@@ -73,6 +74,7 @@ export class AccountStore {
       this.accounts = [];
       this.mtimeMs = -1;
       this.loadedOnce = true; // a missing file is a valid empty state
+      this.unreadable = false;
       return;
     }
     const mtime = statSync(this.file).mtimeMs;
@@ -84,6 +86,7 @@ export class AccountStore {
       if (!this.loadedOnce) throw err; // nothing good to fall back on (startup): fail loudly
       console.error(`[accounts] ${this.file} could not be read; keeping the last good list: ${err instanceof Error ? err.message : String(err)}`);
       this.mtimeMs = mtime; // do not log the same failure on every request
+      this.unreadable = true;
     }
   }
 
@@ -103,6 +106,12 @@ export class AccountStore {
     });
     this.mtimeMs = mtime;
     this.loadedOnce = true;
+    this.unreadable = false;
+  }
+
+  /** Reads go on with the last good list, but nothing is written over a file that could not be read. */
+  private assertWritable(): void {
+    if (this.unreadable) throw new Error(`${this.file} could not be read. Repair or restore it before changing accounts.`);
   }
 
   private save(next: readonly Account[]): void {
@@ -140,6 +149,7 @@ export class AccountStore {
   /** Create an account and return its token. This is the only time the token exists in plain text. */
   create(name: string): string {
     this.reload();
+    this.assertWritable();
     if (!NAME_PATTERN.test(name)) throw new Error("Invalid name (use letters, digits, - and _; max 32).");
     if (name === RESERVED_NAME || ROUTE_NAMES.has(name)) throw new Error(`"${name}" is reserved; pick another name.`);
     if (this.accounts.some(a => a.name === name)) throw new Error(`"${name}" already exists.`);
@@ -157,6 +167,7 @@ export class AccountStore {
    */
   rotate(name: string): string | undefined {
     this.reload();
+    this.assertWritable();
     const current = this.accounts.find(a => a.name === name);
     if (!current) return undefined;
     const token = randomBytes(TOKEN_BYTES).toString("hex");
@@ -171,6 +182,7 @@ export class AccountStore {
    */
   adopt(entries: readonly { name: string; token: string }[]): string[] {
     this.reload();
+    this.assertWritable();
     const known = new Set(this.accounts.map(a => a.name));
     const fresh = entries.filter(e => e.name !== RESERVED_NAME && !known.has(e.name));
     if (fresh.length === 0) return [];
@@ -220,6 +232,7 @@ export class AccountStore {
       throw new Error("The export's signature does not match. It was changed, or it came from a server with a different admin token.");
     }
     this.reload();
+    this.assertWritable();
     const known = new Set(this.accounts.map(a => a.name));
     const fresh = incoming.filter(a => !known.has(a.name));
     if (this.accounts.length + fresh.length > MAX_ACCOUNTS) throw new Error(`That would pass the limit of ${MAX_ACCOUNTS} accounts.`);
@@ -230,6 +243,7 @@ export class AccountStore {
   /** Returns false when there was no such account. */
   revoke(name: string): boolean {
     this.reload();
+    this.assertWritable();
     if (!this.accounts.some(a => a.name === name)) return false;
     this.save(this.accounts.filter(a => a.name !== name));
     return true;

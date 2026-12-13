@@ -6,6 +6,14 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.4] - 2026-12-13
+
+### Fixed
+
+- A people file that cannot be read is no longer overwritten with the last good list: creating, resetting, revoking, adopting or importing people is refused until the file reads cleanly again.
+- The admin page answers 502 when the server cannot list its people, instead of showing an empty list.
+- `fly-users.sh remove` keeps the registry when rewriting it fails (only grep's "nothing left" counts as a valid empty result).
+
 ## [0.41.3] - 2026-12-13
 
 _Documentation and help text only; no change in behaviour._

@@ -84,7 +84,9 @@ case "${1:-}" in
   remove)
     require_name "${2:-}"
     [[ -n "$(token_for "$2")" ]] || { echo "No such user \"$2\"." >&2; exit 1; }
-    grep -v "^$2:" "$REG" > "$REG.tmp" || true
+    # grep exits 1 when nothing is left (a valid empty registry); any other failure must keep the original file.
+    rc=0; grep -v "^$2:" "$REG" > "$REG.tmp" || rc=$?
+    if [[ $rc -gt 1 ]]; then rm -f "$REG.tmp"; echo "Could not rewrite $REG; nothing was changed." >&2; exit 1; fi
     mv "$REG.tmp" "$REG"
     chmod 600 "$REG"
     apply

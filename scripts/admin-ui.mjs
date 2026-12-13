@@ -580,7 +580,12 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
   const currentTools = async () => (remote ? remoteTools() : localTools());
   const currentLimits = async () => (remote ? remoteLimits() : localLimits());
   const currentRetention = async () => (remote ? remoteRetention() : localRetention());
-  const remoteNames = async () => (await callServer("GET", "")).data.accounts?.map(a => a.name) ?? [];
+  const remoteNames = async () => {
+    const { status, data } = await callServer("GET", "");
+    // An outage must never look like an empty list of people.
+    if (status !== 200 || !Array.isArray(data.accounts)) throw new HttpError(502, "The server could not list its people. Try again in a moment.");
+    return data.accounts.map(a => a.name);
+  };
   const remoteAdd = async name => {
     if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
     const { status, data } = await callServer("POST", "", { name });

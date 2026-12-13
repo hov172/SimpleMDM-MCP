@@ -1850,3 +1850,13 @@ test("the first save creates a missing credentials folder", async () => {
   store.update({ SIMPLEMDM_API_KEY: "first" }, []);
   assert.equal(new CredentialStore(file, "s".repeat(40)).load().SIMPLEMDM_API_KEY, "first");
 });
+
+test("a failed roster lookup is an error, never an empty list of people", async () => {
+  const { createServer } = await import("node:http");
+  const broken = createServer((_q, res) => { res.writeHead(500, { "content-type": "application/json" }); res.end('{"error":"boom"}'); });
+  await new Promise(r => broken.listen(0, "127.0.0.1", r));
+  const page = await start({ adminToken: "z".repeat(40), serverUrl: `http://127.0.0.1:${broken.address().port}` });
+  try {
+    assert.equal((await page.call("GET", "/api/users")).status, 502);
+  } finally { await page.admin.close(); broken.closeAllConnections(); broken.close(); }
+});
