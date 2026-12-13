@@ -291,9 +291,9 @@ MCP_SERVER_URL=https://mcp.example.edu node scripts/admin-ui.mjs # a server behi
 ```
 
 The address must be `https://`, or `http://` only for `localhost`/`127.0.0.1`, because the admin token is sent with every
-request; it must be just scheme, host and port. This mode manages **people** only (add, reset, revoke, export, import):
+request; it must be just scheme, host and port. This mode manages **people** (add, reset, revoke, export, import) and, with `MCP_CREDENTIAL_STORE=1`, the saved SimpleMDM key (see Credentials below):
 the tool lists, limits, report storage, retention and logs cards need the `fly` command and are hidden. A read-only **Server settings** card shows what the server is running. Set tool lists, limits and retention
-for a container with its environment variables, and restart it; the SimpleMDM key can be replaced on the page (see Credentials below).
+for a container with its environment variables, and restart it.
 
 ### Docker hosted on another machine
 

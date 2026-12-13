@@ -24,6 +24,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - [What this lets you do](#what-this-lets-you-do)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
+  - [Every way to set it up](#every-way-to-set-it-up)
+  - [Start the admin page](#start-the-admin-page)
 - [Run it remotely on Fly.io](#run-it-remotely-on-flyio)
 - [Install](#install)
 - [Connect a client](#connect-a-client)
@@ -125,6 +127,34 @@ harmless no-ops on read-only deployments.)
 Replace `your-api-key-here` with a key from **SimpleMDM > Settings > API Keys**. Use a read-only key unless you plan to enable writes.
 
 If you don't want Docker, see the source install under [Install](#install) below.
+
+### Every way to set it up
+
+| You want | Do this |
+|---|---|
+| **Just try it, read-only (above)** | The Quick Start command. Writes are off, and the key can be read-only. |
+| **Allow changes** | Add `-e SIMPLEMDM_ALLOW_WRITES=true`. Every write still needs a dry run and a confirm token. See [Enable write actions](#enable-write-actions). |
+| **MunkiReport tools** | Set `MUNKIREPORT_BASE_URL` and the auth header variables. See [MunkiReport Setup](#munkireport-setup). |
+| **From source, no Docker** | [Install](#install), Option A, then `cp .env.example .env` and fill it in. |
+| **Several people, shared server** | Run it as a service in HTTP mode: a Docker container on your own host ([Docker hosted on another machine](docs/fly-deploy.md#docker-hosted-on-another-machine)) or [Fly.io](#run-it-remotely-on-flyio). Each person gets their own revocable token, and remote callers are read-only unless the operator allows writes. |
+| **Every other setting** | The [Environment variables](#environment-variables) table. |
+
+### Start the admin page
+
+The admin page is a small page that runs on **your own computer**, never on the server. It adds and revokes people and their tokens, replaces the SimpleMDM key, and (on Fly) manages tool lists, limits and report retention. It needs Node.js and a clone of this repository, but no `npm install` and no build. The server it manages must run in HTTP mode with `MCP_ADMIN_TOKEN` set (32 or more random characters).
+
+```bash
+read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN        # paste the same admin token the server uses
+
+# a server on Fly.io
+FLY_APP=<your-app> node scripts/admin-ui.mjs
+
+# a Docker container or any other host: use its address (https, or http only for localhost)
+MCP_SERVER_URL=https://mcp.example.edu node scripts/admin-ui.mjs
+MCP_SERVER_URL=http://127.0.0.1:8080 node scripts/admin-ui.mjs      # a container on this computer, or over an SSH tunnel
+```
+
+The terminal prints a one-time link and a 6-digit PIN. Open the link, enter the PIN (three wrong tries burn the link), and manage the server from the page. Add `--no-open` to only print the link. The page listens on `127.0.0.1` only and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. To let it save the SimpleMDM key on a Docker server, start that container with `MCP_CREDENTIAL_STORE=1` too. Details: [`docs/fly-deploy.md`](docs/fly-deploy.md).
 Sharing with several people, or no local Docker? See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
 
 ---
@@ -148,7 +178,7 @@ requests are rate limited and wrong bearer attempts are throttled (limits and de
 [`docs/fly-deploy.md`](docs/fly-deploy.md)), and `GET /healthz` is the unauthenticated health check. To manage
 people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
 on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
-before the page opens. A server that is not on Fly (a Docker container, your own host) works too, for people only: `MCP_SERVER_URL=https://host MCP_ADMIN_TOKEN=... node scripts/admin-ui.mjs`.
+before the page opens. A server that is not on Fly (a Docker container, your own host) works too: `MCP_SERVER_URL=https://host node scripts/admin-ui.mjs` (see [Start the admin page](#start-the-admin-page)).
 
 ---
 
@@ -222,7 +252,7 @@ Notes:
 
 Source install: `git pull --ff-only`, then `npm install` and `npm run build`. Docker: `docker build --build-arg VERSION=<new> -t simplemdm-mcp:<new> -t simplemdm-mcp:latest .`, then point your client config at the new tag and restart the client. Fly: `fly deploy -a <your-app> --ha=false`. The `check_for_update` tool prints these host-side steps when a newer release exists.
 
-## Admin page (Fly)
+## Admin page
 
 `FLY_APP=<your-app> node scripts/admin-ui.mjs` opens a local page on `127.0.0.1`, with a one-time link and a 6-digit PIN printed in the terminal. It manages people and their tokens, tool allow and deny lists, request limits, report retention, the write-only SimpleMDM key, and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. Set `MCP_ADMIN_TOKEN` in the shell that starts it: without it the page refuses to add or remove people, because a started server ignores the `MCP_HTTP_TOKENS` secret it could edit. Full reference: [`docs/fly-deploy.md`](docs/fly-deploy.md).
 
