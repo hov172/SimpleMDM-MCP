@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-13
+
+_Documentation only; no change in behaviour._
+
+### Changed
+- `SECURITY.md`, the Docker guide and the README now describe the saved-credentials store: who can replace the key, how the file is protected, that volume backups contain it, and the one-server-per-volume limit.
+
 ## [0.41.0] - 2026-12-13
 
 ### Added
