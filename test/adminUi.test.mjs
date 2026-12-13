@@ -3,6 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
+import { createServer as createNetServer } from "node:net";
+
+/** A port the OS says is free right now (asking for port 0), instead of guessing one at random. */
+const freePort = () => new Promise((resolve, reject) => { const s = createNetServer(); s.once("error", reject); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 import { rmSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1692,11 +1696,11 @@ test("an opted-in HTTP server with the admin token starts with nothing configure
   const { spawn } = await import("node:child_process");
   const ADMIN = "g".repeat(40);
   const dir = mkdtempSync(join(tmpdir(), "creds-start-"));
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await freePort();
   const child = spawn(process.execPath, ["dist/index.js"], { stdio: "ignore", env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", PORT: String(port), MCP_CREDENTIAL_STORE: "1", MCP_ADMIN_TOKEN: ADMIN, REPORTS_DIR: dir, MCP_REPORTS_DIR: dir } });
   try {
     let up = false;
-    for (let i = 0; i < 50 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/healthz`)).status === 200; } catch { await new Promise(r => setTimeout(r, 200)); } }
+    for (let i = 0; i < 150 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/healthz`)).status === 200; } catch { await new Promise(r => setTimeout(r, 200)); } }
     assert.ok(up, "the server is running with no key and no saved file");
   } finally { child.kill(); }
 });
