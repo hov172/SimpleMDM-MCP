@@ -27,7 +27,7 @@ test("fly-users remove keeps the registry when the rewrite fails, and removes cl
   const reg = join(dir, "fly-users.txt");
   const script = resolve("scripts/fly-users.sh");
   const bin = join(dir, "bin"); mkdirSync(bin);
-  writeFileSync(join(bin, "fly"), "#!/bin/sh\nexit 0\n"); chmodSync(join(bin, "fly"), 0o755);
+  writeFileSync(join(bin, "fly"), "#!/bin/sh\ncat >/dev/null\n"); chmodSync(join(bin, "fly"), 0o755);
   const once = (path) => spawnSync("bash", [script, "remove", "alice"], { encoding: "utf8", env: { ...process.env, PATH: path, FLY_APP: "x", FLY_USERS_LEGACY: "1", FLY_USERS_FILE: reg, FLY_BIN: join(bin, "fly") } });
   // A script written a moment ago can be "busy" while other tests fork: that says nothing about the code under test.
   const run = (path) => { let r; for (let i = 0; i < 5; i++) { r = once(path); if (!/busy/i.test(r.stderr)) break; } return r; };
@@ -44,4 +44,22 @@ test("fly-users remove keeps the registry when the rewrite fails, and removes cl
   assert.equal(ok.status, 0, ok.stderr);
   assert.ok(!readFileSync(reg, "utf8").includes("alice:"));
   assert.ok(readFileSync(reg, "utf8").includes("bob:"));
+});
+
+test("custom registries cannot use a report directory through an alias or a missing parent", async () => {
+  const { registryLocationProblem } = await import("../scripts/registry-location.mjs");
+  const { symlinkSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "registry-guard-"));
+  const reports = join(root, "reports");
+  mkdirSync(reports);
+  symlinkSync(reports, join(root, "alias"), "dir");
+  const saved = process.env.MCP_REPORTS_DIR;
+  process.env.MCP_REPORTS_DIR = reports;
+  try {
+    assert.match(registryLocationProblem(join(root, "alias", "missing", "users.txt")), /outside/);
+    assert.equal(registryLocationProblem(join(root, "reports-other", "users.txt")), undefined);
+  } finally {
+    if (saved === undefined) delete process.env.MCP_REPORTS_DIR;
+    else process.env.MCP_REPORTS_DIR = saved;
+  }
 });

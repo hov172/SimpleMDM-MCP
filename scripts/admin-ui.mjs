@@ -26,6 +26,8 @@ import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { registryLocationProblem } from "./registry-location.mjs";
+
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/; // no leading "-": a name must never read as a flag
 const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
 const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
@@ -151,6 +153,8 @@ export function resolveUsersFile({ flag, env, settingsFile } = {}) {
  * ignored), so tokens cannot be committed by accident. Returns a message, or undefined when fine.
  */
 export function usersFileProblem(path) {
+  const problem = registryLocationProblem(path);
+  if (problem) return problem;
   let dir = dirname(path);
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
   const git = args => {

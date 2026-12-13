@@ -113,7 +113,7 @@ const isCredentialsFileName = (name: string): boolean =>
   [CREDENTIALS_FILE_NAME, ...(process.env.MCP_CREDENTIALS_FILE ? [basename(process.env.MCP_CREDENTIALS_FILE)] : [])].some(base => { const lower = name.toLowerCase(), want = base.toLowerCase(); return lower === want || lower.startsWith(`${want}.`); });
 
 export const isPrivateFileName = (name: string): boolean =>
-  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || isCredentialsFileName(name) || name === "fly-users.txt" || /^fly-.+token\.txt$/.test(name);
+  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || isCredentialsFileName(name) || /^fly-users\.txt(?:\..*)?$/i.test(name) || /^fly-.+token\.txt$/.test(name);
 
 /** Like confineToReports, but not the reports folder itself: a run needs its own subfolder. */
 export function confineToSubfolder(input: string): string {
@@ -306,11 +306,26 @@ export function downloadUrl(rel: string): string {
   return `${publicBase()}/dl/${rel.split("/").map(encodeURIComponent).join("/")}?exp=${expires}&sig=${sig}`;
 }
 
+/** Enumerate regular report files explicitly so tar never descends into private directories. */
+function archiveMembers(dir: string, prefix = "."): string[] {
+  const members: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (isPrivateFileName(entry.name) || isAuditPath(full) || entry.name === ARCHIVE_NAME || entry.name === `${ARCHIVE_NAME}.tmp`) continue;
+    const member = `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      for (const child of archiveMembers(full, member)) members.push(child);
+    } else if (entry.isFile()) members.push(member);
+  }
+  return members;
+}
+
 // Written under a temporary name and renamed, so a failed or interrupted run never leaves a broken archive.
 const tarGz = (dir: string, target: string): Promise<void> =>
   new Promise((done, fail) => {
     const temp = `${target}.tmp`;
-    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "--exclude", `${ACCOUNTS_FILE_NAME}*`, "--exclude", `${CREDENTIALS_FILE_NAME}*`, ...(process.env.MCP_CREDENTIALS_FILE ? ["--exclude", `${basename(process.env.MCP_CREDENTIALS_FILE)}*`] : []), "--exclude", "fly-*token.txt", "--exclude", "fly-users.txt", "."], error => {
+    const members = archiveMembers(dir);
+    execFile("tar", ["-czf", temp, "-C", dir, "--no-recursion", "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "--exclude", `${ACCOUNTS_FILE_NAME}*`, "--exclude", `${CREDENTIALS_FILE_NAME}*`, ...(process.env.MCP_CREDENTIALS_FILE ? ["--exclude", `${basename(process.env.MCP_CREDENTIALS_FILE)}*`] : []), "--exclude", "fly-*token.txt", "--exclude", "fly-users.txt", ...members], error => {
       try {
         if (error) throw error;
         renameSync(temp, target);

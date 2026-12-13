@@ -22,6 +22,7 @@ FLY="${FLY_BIN:-fly}"
 REG="${FLY_USERS_FILE:-reports/fly-users.txt}"
 NAME_PATTERN='^[A-Za-z0-9_-]{1,32}$'
 
+node "$(dirname "$0")/registry-location.mjs" "$REG"
 umask 077
 mkdir -p "$(dirname "$REG")"
 touch "$REG"

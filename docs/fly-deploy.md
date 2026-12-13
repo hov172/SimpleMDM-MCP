@@ -624,3 +624,5 @@ Then ask: "How many devices are enrolled in SimpleMDM?"
 - **Admin page says "The server refused MCP_ADMIN_TOKEN":** the token in your shell does not match the Fly secret.
 - **Admin page says "The server has no account endpoints":** the deployed version is older than 0.39.0, or `MCP_ADMIN_TOKEN` is not set on Fly.
 - **SimpleMDM 401/403 in tool results:** the API key secret is wrong or lacks scope.
+
+Keep custom legacy people files outside reports. If an existing custom file is inside reports, move it outside, update the configured path, and rotate any tokens that could have been downloaded. The reserved default name remains supported.

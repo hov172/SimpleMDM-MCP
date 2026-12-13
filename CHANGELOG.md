@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+- Custom token registries must live outside reports. Report tools also exclude temporary copies of the default registry.
+
+- Report archives exclude private files and nested write-audit folders at every depth.
+
 ## [0.41.4] - 2026-12-13
 
 ### Fixed

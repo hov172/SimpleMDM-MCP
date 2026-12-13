@@ -36,7 +36,9 @@ $Registry = if ($env:FLY_USERS_FILE) { $env:FLY_USERS_FILE } else { Join-Path 'r
 function Fail([string]$Message) { Write-Host "Error: $Message" -ForegroundColor Red; exit 1 }
 function Require-Name { if ($Name -notmatch '^[A-Za-z0-9_-]{1,32}$') { Fail 'Name must be letters, digits, - or _ (max 32).' } }
 
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path (Get-Location) $Registry)) | Out-Null
+& node (Join-Path $PSScriptRoot "registry-location.mjs") $Registry
+if ($LASTEXITCODE -ne 0) { exit 1 }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($Registry))) | Out-Null
 if (-not (Test-Path $Registry)) { New-Item -ItemType File -Path $Registry | Out-Null }
 # The registry holds every user's bearer token: owner-only, like fly-setup.ps1 does for its token file.
 $RegFull = if ([IO.Path]::IsPathRooted($Registry)) { $Registry } else { Join-Path (Get-Location) $Registry }
