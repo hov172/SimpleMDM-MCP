@@ -40,6 +40,8 @@ export interface Ctx {
 
 export function loadEnvKey(): string | null {
   if (process.env.SIMPLEMDM_API_KEY) return process.env.SIMPLEMDM_API_KEY;
+  // Reports started by the server get the server's own key (possibly none): a key left in .env must not stand in for it.
+  if (process.env.MCP_CREDENTIALS_LOCKED === "1") return null;
   if (existsSync(".env")) {
     const m = readFileSync(".env", "utf8").match(/^\s*SIMPLEMDM_API_KEY\s*=\s*(.+)\s*$/m);
     if (m) return m[1].trim().replace(/^(["'])(.*)\1$/, "$2");

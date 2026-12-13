@@ -6,6 +6,27 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-13
+
+### Added
+- The admin page, started with `MCP_SERVER_URL` for a server that is not on Fly, can now replace the SimpleMDM API key. The SERVER checks the new value against the addresses it is configured with, then saves it; the page never sends it anywhere else, and admin calls refuse redirects. The server stores them encrypted on the volume (`.credentials.enc`, AES-256-GCM, key derived from `MCP_ADMIN_TOKEN`), write-only, applied at its next restart, and the report tools never list or serve that file. New `PUT /admin/credentials` and `GET /admin/credentials` (names only).
+- A save commits only if the saved file is unchanged since it was loaded, so a writer that paused past the lock's expiry cannot overwrite a later save, and a lock is only removed by the writer that took it. "Restart to apply" is measured from the exact file applied at startup. A key or login check needs the real shape of the answer, not just any JSON.
+- "Restart to apply" follows what is on disk against what this process loaded, so a second server sharing the volume reports a stale key correctly. A held lock answers "another save is in progress" within a fraction of a second instead of stalling the server.
+- Saves are serialized across processes sharing a volume (a lock file around load, change and write), so one admin's change cannot undo another's. A key is only accepted when the check gets a real JSON answer, so a proxy's sign-in or block page cannot pass. Reports started by the server never read `.env`.
+- Saved credentials are an explicit opt-in: set `MCP_CREDENTIAL_STORE=1` (HTTP mode, with `MCP_ADMIN_TOKEN`). Without it there is no store, no `/admin/credentials`, and nothing is read from the volume, so a deployment has exactly one credential source (Fly uses its secrets).
+- Saved credentials apply only to the HTTP server (`MCP_TRANSPORT=http`); a stdio client that shares the reports folder keeps its own key. The page words an unreadable store as a problem for the next restart, not as the running key being off.
+- The Fly guard now needs a well-formed credentials answer (anything else is indeterminate and changes nothing), and accepts an older server only after `/admin/settings` confirms it. Docs: do not remove `MCP_ADMIN_TOKEN` while credentials are saved.
+- An empty or remove-only recovery request for an unreadable store is refused before anything moves.
+- Report child processes inherit the credentials lock. A change made through Fly now refuses, changing nothing, while a login is saved on the server (it would override Fly's), or when that cannot be checked.
+- While credentials are locked, report generation no longer falls back to a key left in `.env`. A missing or unsearchable credentials folder counts as present, not empty (fail closed). The page shows an unreadable store as such.
+- A saved credentials file with no usable `MCP_ADMIN_TOKEN` (missing, too short or changed) is treated the same way: nothing from the environment is revived. Recovery keeps the unreadable file in place until the replacement is renamed over it, and report tools never list, read or archive the file, its temp file or its `.unreadable-*` copies, including under a custom `MCP_CREDENTIALS_FILE` name.
+- If `MCP_ADMIN_TOKEN` changes, the saved file can no longer be read. The server now starts with SimpleMDM OFF (it no longer falls back to an older value in the environment), the page and `GET /admin/credentials` report `unreadable`, and saving a new value from the page replaces the file, keeping the old one beside it as `.credentials.enc.unreadable-<time>`.
+- A read-only **Server settings** card shows what the server is running: version, tools exposed, limits in force, report retention, write-safety mode, which services are configured, and any saved credentials waiting for a restart. `/admin/settings` now also returns an `effective` block (no secrets).
+- Docker docs list every variable the container needs.
+
+### Fixed
+- In URL mode the page no longer loads Fly-only data after sign-in, so it shows Connected instead of a red Not connected with a Fly error.
+
 ## [0.40.0] - 2026-12-13
 
 ### Added

@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 
+// First: values saved from the admin page must be in the environment before the clients below read it.
+import { appliedRevision, credentialsFile, credentialsUnreadable, credentialStoreEnabled } from "./credentialPreload.js";
+import { verifyCredentials } from "./credentialCheck.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { AccountStore, ACCOUNTS_FILE_NAME, adoptLegacyTokens } from "./accountStore.js";
+import { CredentialStore } from "./credentialStore.js";
 import { startHttpServer, parseTokens, limitFromEnv, DEFAULT_RATE_LIMIT_PER_MIN, DEFAULT_AUTH_FAIL_PER_MIN } from "./httpTransport.js";
 import {
   CallToolRequestSchema,
@@ -129,6 +133,7 @@ function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (CHILD_ENV.test(k)) env[k] = v;
   env.SIMPLEMDM_API_KEY = API_KEY;
+  env.MCP_CREDENTIALS_LOCKED = "1"; // report children use the server's key only (even none), never one found in .env
   return env;
 }
 
@@ -5200,7 +5205,8 @@ handlerRegistrars.push((s) => s.setRequestHandler(GetPromptRequestSchema, async 
 export const server = createServer();
 
 async function main(): Promise<void> {
-  if (!USE_LOCAL_APP && !API_KEY) {
+  // An opted-in HTTP server with the admin token can have a login restored from the admin page, so it starts even with nothing active.
+  if (!USE_LOCAL_APP && !API_KEY && !credentialsUnreadable && !(credentialStoreEnabled() && process.env.MCP_ADMIN_TOKEN)) {
     throw new Error("SIMPLEMDM_API_KEY is required unless LOCAL_APP_MODE=true.");
   }
   if (USE_LOCAL_APP) await checkLocalApp();
@@ -5228,8 +5234,18 @@ async function main(): Promise<void> {
     httpServer = startHttpServer(createServer, tokens, positiveIntEnv("PORT", 8080), {
       accounts,
       adminToken,
+      ...(adminToken && credentialStoreEnabled() ? { credentials: new CredentialStore(credentialsFile(), adminToken, appliedRevision), verifyCredentials: (set: Record<string, string>) => verifyCredentials(set) } : {}),
       rateLimitPerMin: limitFromEnv(process.env.MCP_HTTP_RATE_LIMIT, DEFAULT_RATE_LIMIT_PER_MIN),
       authFailPerMin: limitFromEnv(process.env.MCP_HTTP_AUTH_FAIL_LIMIT, DEFAULT_AUTH_FAIL_PER_MIN),
+      // What the admin page shows, read-only. Booleans for integrations: never a key, token or password.
+      describe: () => ({
+        version: PKG_VERSION,
+        tools: { exposed: EXPOSED.tools.length, total: TOOLS.length, allow: process.env.SIMPLEMDM_TOOL_ALLOWLIST ?? null, deny: process.env.SIMPLEMDM_TOOL_DENYLIST ?? null },
+        retention: retentionFromEnv(),
+        writeSafety: { confirmMode: confirmModeOn(), auditDir: auditDir() },
+        reportsDir: reportsRoot(),
+        integrations: { simplemdm: Boolean(API_KEY), munkireport: Boolean(MR_BASE) },
+      }),
     });
   } else {
     await server.connect(new StdioServerTransport());

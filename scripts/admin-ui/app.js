@@ -34,8 +34,19 @@
       cache: "no-store",
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(data.error ?? `Request failed (${response.status})`), { unreadable: data.unreadable === true });
     return data;
+  }
+  // The server's saved credentials cannot be read. Replacing them is never silent: say what it means, then retry.
+  async function withRecovery(send) {
+    try {
+      return await send(false);
+    } catch (error) {
+      if (!error.unreadable) throw error;
+      const ok = await askConfirm("Replace the unreadable saved key?", "The key saved on the server cannot be read (another admin token, or damaged). Saving this replaces it and keeps the old file beside it.", "Replace and save");
+      if (!ok) throw new Error("Nothing was changed.");
+      return send(true);
+    }
   }
 
   // Shows that a change is being applied to Fly (it takes a few seconds), and refuses a second
@@ -231,10 +242,58 @@
   }
 
   // Picks up people added or removed outside this page (for example with fly-users.sh).
+  let byUrl = false; // connected to a server by address (Docker), not to a Fly app: the key is saved on the server and applies at its next restart
   let serverAccounts = false; // set from /api/status: the server keeps the list and tokens show once
   const POLL_MS = 10_000;
   let knownUsers = "";
   const remember = names => (knownUsers = names.join("\n"));
+  // Read-only view of what the server is running (URL mode). Built with textContent only.
+  const dash = "\u2014";
+  const yesNo = v => (v ? "on" : "off");
+  const listOr = v => (v ? v : "none set");
+  function settingsGroups(info) {
+    const e = info.effective;
+    if (!e) {
+      // An older server reports only the environment values, with null for "not set".
+      return [["Set in the environment", Object.entries(info.settings).map(([k, v]) => [k, v ?? "not set", v === null])]];
+    }
+    const lim = e.limits ?? {}, tools = e.tools ?? {}, ret = e.retention ?? {}, safe = e.writeSafety ?? {}, int = e.integrations ?? {}, live = e.live ?? {};
+    const rows = (list) => list.filter(r => r[1] !== undefined);
+    return [
+      ["Server", rows([["Version", e.version ?? dash], ["Open sessions", live.openSessions], ["People", live.people], ["Reports folder", e.reportsDir]])],
+      ["Tools", rows([["Exposed", tools.total ? `${tools.exposed} of ${tools.total}` : dash], ["Allow-list", listOr(tools.allow), !tools.allow], ["Deny-list", listOr(tools.deny), !tools.deny]])],
+      ["Limits", rows([["Requests per minute per person", lim.ratePerMinute], ["Failed sign-ins per minute per address", lim.authFailPerMinute], ["Sessions in total", lim.maxSessions], ["Sessions per person", lim.maxSessionsPerToken], ["Idle session expires", lim.idleMinutes === undefined ? undefined : `${lim.idleMinutes} min`], ["Largest request", lim.maxBodyMiB === undefined ? undefined : `${lim.maxBodyMiB} MiB`]])],
+      ["Reports", rows([["Delete folders older than", ret.maxAgeDays === undefined ? undefined : ret.maxAgeDays === 0 ? "never" : `${ret.maxAgeDays} days`], ["Always keep newest of each kind", ret.keepLatest]])],
+      ["Write safety", rows([["Confirm mode", safe.confirmMode === undefined ? undefined : yesNo(safe.confirmMode)], ["Audit log folder", safe.auditDir]])],
+      ["Credentials saved here", e.credentials ? rows([["Saved", e.credentials.unreadable ? "UNREADABLE (saved under another admin token, or damaged). The running server keeps the key it already loaded until it restarts; after a restart SimpleMDM stays OFF until you save a new one. The old file is kept." : e.credentials.saved.length ? e.credentials.saved.join(", ") : "none"], ["Restart to apply", yesNo(e.credentials.pendingRestart)]]) : []],
+      ["Connected to", rows([["SimpleMDM", int.simplemdm === undefined ? undefined : int.simplemdm ? "configured" : "not configured"], ["MunkiReport", int.munkireport === undefined ? undefined : int.munkireport ? "configured" : "not configured"]])],
+    ];
+  }
+  async function refreshServer() {
+    const body = $("server-body");
+    try {
+      const info = await api("GET", "/api/server-settings");
+      body.replaceChildren(...settingsGroups(info).map(([title, rows]) => {
+        const group = document.createElement("div");
+        group.className = "settings-group";
+        const h = document.createElement("h4");
+        h.textContent = title;
+        const dl = document.createElement("dl");
+        for (const [label, value, isDefault] of rows) {
+          const dt = document.createElement("dt");
+          dt.textContent = label;
+          const dd = document.createElement("dd");
+          dd.textContent = String(value);
+          if (isDefault) dd.className = "is-default";
+          dl.append(dt, dd);
+        }
+        group.append(h, dl);
+        return group;
+      }));
+    } catch (error) {
+      body.textContent = error.message;
+    }
+  }
   async function pollUsers() {
     if (document.hidden || !key || busy) return;
     try {
@@ -582,10 +641,10 @@
       const input = $("new-key");
       const candidate = input.value.trim();
       input.value = ""; // clear immediately; the key is not kept in the page
-      if (!(await askConfirm("Replace the SimpleMDM API key?", "The key is checked with SimpleMDM, then applied to Fly. The app restarts and live sessions end.", "Replace key"))) return;
-      await working("Replacing API key and applying to Fly…", () => api("PUT", "/api/key", { key: candidate }));
+      if (!(await askConfirm("Replace the SimpleMDM API key?", byUrl ? "The key is checked with SimpleMDM, then saved on the server (encrypted). It applies the next time the server restarts." : "The key is checked with SimpleMDM, then applied to Fly. The app restarts and live sessions end.", "Replace key"))) return;
+      await withRecovery(recover => working(byUrl ? "Checking the key and saving it on the server…" : "Replacing API key and applying to Fly…", () => api("PUT", "/api/key", { key: candidate, ...(recover ? { recover: true } : {}) })));
       $("key-status").textContent = "Replaced just now";
-      toast("API key replaced. The app is restarting.");
+      toast(byUrl ? "API key saved. Restart the server to use it." : "API key replaced. The app is restarting.");
     });
   });
   // The state is read from Fly (secret names), so every admin on every computer sees the same thing.
@@ -606,7 +665,7 @@
       $("app-name").textContent = status.app;
       if (status.fly === false) {
         // Connected by URL, not to a Fly app: only people can be managed here.
-        for (const id of ["tools-h", "limits-h", "storage-h", "retention-h", "key-h", "logs-h"]) $(id).closest("section").hidden = true;
+        for (const id of ["tools-h", "limits-h", "storage-h", "retention-h", "logs-h"]) $(id).closest("section").hidden = true;
         $("app-name").title = "Server";
       }
       serverAccounts = Boolean(status.serverAccounts);
@@ -621,6 +680,20 @@
       if (status.warning) {
         $("banner").textContent = status.warning;
         $("banner").hidden = false;
+      }
+      if (status.fly === false) {
+        byUrl = true;
+        $("key-hint").textContent = "Replace the key your server uses to reach SimpleMDM, for example after rotating it. The key is checked with SimpleMDM first, then saved on the server encrypted and write-only; it is never shown here. It applies the next time the server restarts. Use a read-only key.";
+        $("server-card").hidden = false;
+        $("refresh-server").addEventListener("click", () => refreshServer());
+        await refreshServer();
+      }
+      if (status.fly === false) {
+        // Connected by URL: the tool lists, limits, storage, key and logs all go through Fly, so none of it is loaded.
+        $("lede").textContent = "Manage who can reach your MCP server. People are changed on the server right away; a token is shown once. Tool lists and limits are set in the server's own environment. The SimpleMDM key can be replaced below; it applies at the next restart.";
+        document.querySelector(".foot").textContent = "Local console. It runs only on this computer and talks to the server at the address shown above.";
+        setStatus("ok", "Connected");
+        return;
       }
       renderTools(await api("GET", "/api/tools"));
       renderLimits(await api("GET", "/api/limits"));

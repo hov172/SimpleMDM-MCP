@@ -292,8 +292,8 @@ MCP_SERVER_URL=https://mcp.example.edu node scripts/admin-ui.mjs # a server behi
 
 The address must be `https://`, or `http://` only for `localhost`/`127.0.0.1`, because the admin token is sent with every
 request; it must be just scheme, host and port. This mode manages **people** only (add, reset, revoke, export, import):
-the tool lists, limits, report storage, retention, API key and logs cards need the `fly` command and are hidden. Set those
-for a container with its environment variables, and restart it.
+the tool lists, limits, report storage, retention and logs cards need the `fly` command and are hidden. A read-only **Server settings** card shows what the server is running. Set tool lists, limits and retention
+for a container with its environment variables, and restart it; the SimpleMDM key can be replaced on the page (see Credentials below).
 
 ### Docker hosted on another machine
 
@@ -308,7 +308,19 @@ docker run -d --name mcp --restart unless-stopped --env-file .env \
   -p 127.0.0.1:8080:8080 simplemdm-mcp:<version>
 ```
 
-`MCP_ADMIN_TOKEN` is 32+ characters; keep it out of `.env` files you commit and out of shell history. Then reach it in one of two ways:
+`MCP_ADMIN_TOKEN` is 32+ characters; keep it out of `.env` files you commit and out of shell history. **Credentials.** The container needs these, in the env file (mode 600) or as `-e` flags:
+
+| Variable | Needed | What it is |
+|---|---|---|
+| `SIMPLEMDM_API_KEY` | yes | The SimpleMDM API key. |
+| `MCP_TRANSPORT=http` | yes | Serve over HTTP instead of stdio. |
+| `MCP_ADMIN_TOKEN` | yes, for the admin page | 32+ characters; also the key that protects saved credentials. |
+
+To use this, start the container with `MCP_CREDENTIAL_STORE=1` (and `MCP_ADMIN_TOKEN`); it is off by default, so each deployment has one credential source, and Fly deployments never have one. Once you save a value here, remove the old one from the container environment: the environment value is only the starting point, and a replaced or restored volume without the saved file would fall back to it.
+
+You can also set or replace the SimpleMDM key from the admin page started with `MCP_SERVER_URL`: the server checks the value with SimpleMDM, then saves it **encrypted on the volume** (`reports/.credentials.enc`, AES-256-GCM, key derived from `MCP_ADMIN_TOKEN`) and uses it after its next restart (`docker restart mcp`). Saved values replace the env ones. They are write-only: the page and the server only ever say which are set. If you change `MCP_ADMIN_TOKEN` the file can no longer be read, the server logs that and starts with SimpleMDM is OFF (it does not fall back to older env values), and the page shows the credentials as unreadable. Save the value again from the page: the unreadable file is kept beside it as `.credentials.enc.unreadable-<time>`, not deleted. Do not remove `MCP_ADMIN_TOKEN` while credentials are saved: the file stays on the volume, and the server then keeps SimpleMDM off (and logs why) until you delete the file. `MCP_CREDENTIALS_FILE` moves the file. Back it up with the volume.
+
+Then reach it in one of two ways:
 
 1. **TLS proxy (people connect this way too).** Any reverse proxy that passes the `Authorization` header and the `/mcp`, `/admin/...` and
    `/healthz` paths straight through works. With Caddy, which gets a certificate on its own:

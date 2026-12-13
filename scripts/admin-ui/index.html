@@ -214,12 +214,21 @@
         <h3 id="key-h">SimpleMDM API key</h3>
         <span id="key-status" class="chip">Write-only</span>
       </div>
-      <p class="hint">Replace the key your server uses to reach SimpleMDM, for example after rotating it. The key is checked with SimpleMDM first, sent straight to Fly, and never saved or shown here. Use a <strong>read-only</strong> key.</p>
+      <p id="key-hint" class="hint">Replace the key your server uses to reach SimpleMDM, for example after rotating it. The key is checked with SimpleMDM first, sent straight to Fly, and never saved or shown here. Use a <strong>read-only</strong> key.</p>
       <form id="key-form" class="inline-form key-form" autocomplete="off">
         <label class="sr-only" for="new-key">New SimpleMDM API key</label>
         <input id="new-key" name="key" type="password" autocomplete="new-password" spellcheck="false" minlength="16" maxlength="128" placeholder="Paste the new key" required>
         <button type="submit" class="btn btn-primary">Replace key</button>
       </form>
+    </section>
+
+    <section class="card" id="server-card" aria-labelledby="server-h" hidden>
+      <div class="card-head">
+        <h3 id="server-h">Server settings</h3>
+        <button id="refresh-server" type="button" class="btn btn-sm">Refresh</button>
+      </div>
+      <p class="hint">What this server is running right now. Read only: change these in the server's environment and restart it.</p>
+      <div id="server-body" class="settings-grid"></div>
     </section>
 
     <section class="card" aria-labelledby="logs-h">

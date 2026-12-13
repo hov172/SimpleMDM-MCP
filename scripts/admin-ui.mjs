@@ -533,21 +533,22 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
   // The server keeps the people list as hashes, so every admin computer sees the same list and no
   // restart is needed. A token exists in plain text only in the answer to the create call.
   const remote = Boolean(adminToken);
-  const callAdmin = async (method, path, body) => {
+  const callAdmin = async (method, path, body, tolerate404 = false) => {
     let res;
     try {
       res = await fetch(`${serverUrl}${path}`, {
         method,
         headers: { authorization: `Bearer ${adminToken}`, ...(body ? { "content-type": "application/json" } : {}) },
         body: body ? JSON.stringify(body) : undefined,
+        redirect: "error", // a credential in the body must never follow a redirect to another host
         signal: AbortSignal.timeout(30_000),
       });
     } catch {
-      throw new HttpError(502, "Could not reach the server. It may be stopped; open its health URL to wake it, then try again.");
+      throw new HttpError(502, "Could not reach the server (or it redirected, which is refused: MCP_SERVER_URL must point straight at it). It may be stopped; open its health URL to wake it, then try again.");
     }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) throw new HttpError(502, "The server refused MCP_ADMIN_TOKEN. Check it matches the secret set on Fly.");
-    if (res.status === 404 && !data.error) throw new HttpError(502, "The server has no account endpoints. Deploy a version that supports them and set MCP_ADMIN_TOKEN.");
+    if (res.status === 404 && !data.error && !tolerate404) throw new HttpError(502, "The server has no account endpoints. Deploy a version that supports them and set MCP_ADMIN_TOKEN.");
     return { status: res.status, data };
   };
   const callServer = (method, path, body) => callAdmin(method, `/admin/accounts${path}`, body);
@@ -744,9 +745,56 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
 
   // Write-only: the key is checked, sent to Fly over stdin, and forgotten. It is never stored,
   // logged, echoed, or readable through any endpoint.
-  const replaceKey = candidate =>
+  // Without a Fly app the server keeps the key itself (encrypted, write-only), applied at its next restart.
+  // A login saved on the server overrides Fly's secrets, so a Fly change would silently not take effect. Instead of
+  // clearing it (which could lose the only working key if the Fly step then fails), a Fly change refuses while one
+  // exists: { ok: false } means it could not be determined, { saved } says whether one is there.
+  const savedOnServer = async names => {
+    if (!remote) {
+      // Without the admin token here the server cannot be asked; if the server has one, it may hold a saved login.
+      const listed = await runFly(flyBin, ["secrets", "list", "-a", app]);
+      if (!listed.ok) return { ok: false };
+      const hasAdminToken = listed.out.replace(ANSI_CODES, "").split("\n").some(line => line.trim().split(/\s+/)[0] === "MCP_ADMIN_TOKEN");
+      return hasAdminToken ? { ok: false } : { ok: true, saved: false };
+    }
+    let got;
+    try { got = await callAdmin("GET", "/admin/credentials", undefined, true); } catch { return { ok: false }; }
+    if (got.status === 404) {
+      // A server without saved credentials (older, or none configured). Confirm it really is our server first.
+      let info;
+      try { info = await callAdmin("GET", "/admin/settings"); } catch { return { ok: false }; }
+      if (info.status !== 200 || typeof info.data.settings !== "object" || info.data.settings === null) return { ok: false }; // not our server
+      // A proxy may hide the credentials route yet pass settings through: believe what the settings say is saved.
+      const creds = info.data.effective?.credentials;
+      if (creds && typeof creds === "object") return { ok: true, saved: Boolean(creds.unreadable) || (Array.isArray(creds.saved) && names.some(n => creds.saved.includes(n))) };
+      return { ok: true, saved: false };
+    }
+    // Anything but a well-formed status answer is indeterminate, never "nothing saved".
+    if (got.status !== 200 || !Array.isArray(got.data.set) || typeof got.data.unreadable !== "boolean") return { ok: false };
+    return { ok: true, saved: got.data.unreadable || names.some(n => got.data.set.includes(n)) };
+  };
+  // Returns an error response when a Fly change must not go ahead, otherwise undefined.
+  const flyBlockedBySaved = async names => {
+    const found = await savedOnServer(names);
+    if (!found.ok) return { status: 502, body: { error: "Could not confirm that nothing is saved on the server, which would override Fly. Start this page with MCP_ADMIN_TOKEN set and try again. Nothing was changed." } };
+    if (found.saved) return { status: 409, body: { error: "A login is saved on the server and would override the one in Fly. Change it with this page started with MCP_SERVER_URL instead. Nothing was changed." } };
+    return undefined;
+  };
+  // A success must be a real acknowledgment, not just HTTP 200 (a proxy can answer 200 with an HTML page).
+  const acked = res => res.status === 200 && res.data.pendingRestart === true && Array.isArray(res.data.set);
+  // Replacing an unreadable store needs an explicit recover=true (the server keeps the old file aside).
+  const saveCredentials = (set, unset, recover = false) => callAdmin("PUT", "/admin/credentials", { set, unset, replaceUnreadable: recover && Object.keys(set).length > 0 });
+  const replaceKey = (candidate, recover = false) =>
     serialized(async () => {
       if (typeof candidate !== "string" || !KEY_PATTERN.test(candidate)) return { status: 400, body: { error: "That does not look like a SimpleMDM API key." } };
+      if (!app) {
+        // By URL the SERVER checks the key against the address it uses, so it is sent nowhere else.
+        const saved = await saveCredentials({ [KEY_VAR]: candidate }, [], recover);
+        if (saved.status === 409 && saved.data.unreadable) return { status: 409, body: { error: saved.data.error, unreadable: true } };
+        if (!acked(saved)) return { status: saved.status === 400 ? 400 : 502, body: { error: saved.status === 404 ? "This server does not keep saved credentials. Start it with MCP_CREDENTIAL_STORE=1 (and MCP_ADMIN_TOKEN), or change the value where its environment is set. Nothing was changed." : saved.data.error ?? "The server refused the update; the old key is still in place." } };
+        audit("saved a new SimpleMDM API key on the server (applies at its next restart)");
+        return { status: 200, body: { replaced: true, restartRequired: true, at: new Date().toISOString() } };
+      }
       let status;
       try {
         const basic = Buffer.from(`${candidate}:`).toString("base64");
@@ -756,16 +804,24 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       }
       if (status === 401) return { status: 400, body: { error: "SimpleMDM rejected this key. Nothing was changed." } };
       if (status !== 200) return { status: 502, body: { error: `SimpleMDM answered HTTP ${status}. Nothing was changed.` } };
-      if (!(await runFly(flyBin, ["secrets", "import", "-a", app], `${KEY_VAR}="${candidate}"\n`)).ok) return { status: 502, body: { error: "Fly rejected the update; the old key is still in place." } };
+      const blocked = await flyBlockedBySaved([KEY_VAR]);
+      if (blocked) return blocked;
+      if (!(await runFly(flyBin, ["secrets", "import", "-a", app], `${KEY_VAR}="${candidate}"\n`)).ok) return { status: 502, body: { error: "Fly rejected the update. The old key is still in place." } };
       audit("replaced the SimpleMDM API key");
       return { status: 200, body: { replaced: true, at: new Date().toISOString() } };
     });
 
   // Without a Fly app (a server reached by URL, such as a Docker container) only the people list can be managed:
   // everything else here runs the fly command.
-  const FLY_ONLY = /^\/api\/(key|storage|retention|limits|tools|logs|users-file)(\/|$)/;
+  const FLY_ONLY = /^\/api\/(storage|retention|limits|tools|logs|users-file)(\/|$)/;
   async function api(req, url) {
     const path = url.pathname;
+    // A server reached by URL: show what it is running. Read-only; nothing here is a secret (the server reports no keys).
+    if (!app && req.method === "GET" && path === "/api/server-settings") {
+      const { status, data } = await callAdmin("GET", "/admin/settings");
+      if (status !== 200 || !data.settings) throw new HttpError(502, "The server did not report its settings. Update it to a version that does and try again.");
+      return { status: 200, body: { settings: data.settings, effective: data.effective ?? null } };
+    }
     if (!app && FLY_ONLY.test(path)) return { status: 404, body: { error: "That needs a Fly app. This page is connected to a server by URL, so it can only manage people." } };
     if (remote && req.method === "GET" && path === "/api/status") {
       return { status: 200, body: { app: app || new URL(serverUrl).host, fly: Boolean(app), users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false } };
@@ -803,7 +859,7 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       if (!result.ok) return { status: 502, body: { error: "Could not read logs from Fly." } };
       return { status: 200, body: { lines: result.out.replace(ANSI_CODES, "").split("\n").filter(Boolean).slice(-LOG_LINES) } };
     }
-    if (path === "/api/key" && req.method === "PUT") return replaceKey((await readBody(req)).key);
+    if (path === "/api/key" && req.method === "PUT") { const body = await readBody(req); return replaceKey(body.key, body.recover === true); }
     if (path === "/api/users-file" && req.method === "PUT") return switchUsersFile(await readBody(req));
     if (path === "/api/users-file/browse" && req.method === "POST") {
       const { mode } = await readBody(req);

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { rmSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAdminServer, parseArgs, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
@@ -352,7 +352,7 @@ async function stubSimpleMdm() {
   const server = createHttpServer((req, res) => {
     const given = Buffer.from((req.headers.authorization ?? "").replace("Basic ", ""), "base64").toString();
     hits.push(req.url);
-    res.writeHead(req.url === "/api/v1/account" && given === `${GOOD_KEY}:` ? 200 : 401).end("{}");
+    res.writeHead(req.url === "/api/v1/account" && given === `${GOOD_KEY}:` ? 200 : 401, { "content-type": "application/json" }).end('{"data":{"name":"Test"}}');
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
   return { url: `http://127.0.0.1:${server.address().port}/api/v1`, hits, close: () => { server.closeAllConnections(); server.close(); } };
@@ -1320,7 +1320,7 @@ test("by URL the page manages people, hides Fly-only routes and never runs the f
   const { createServer: makeMcp } = await import("../dist/index.js");
   const ADMIN = "u".repeat(40);
   const accounts = new AccountStore(join(mkdtempSync(join(tmpdir(), "acct-url-")), ".accounts.json"));
-  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN, rateLimitPerMin: 77, describe: () => ({ version: "9.9.9", tools: { exposed: 3, total: 5, allow: null, deny: "wipe_*" } }) });
   await new Promise(r => http.once("listening", r));
   const base = `http://127.0.0.1:${http.address().port}`;
   const { admin, call, sb } = await start({ app: "", adminToken: ADMIN, serverUrl: base });
@@ -1328,11 +1328,19 @@ test("by URL the page manages people, hides Fly-only routes and never runs the f
     const status = (await call("GET", "/api/status")).json();
     assert.equal(status.fly, false);
     assert.equal(status.app, new URL(base).host);
+    const shown = (await call("GET", "/api/server-settings")).json();
+    assert.equal(shown.effective.version, "9.9.9");
+    assert.deepEqual(shown.effective.tools, { exposed: 3, total: 5, allow: null, deny: "wipe_*" });
+    assert.equal(shown.effective.limits.ratePerMinute, 77); // what is in force, not just what the environment names
+    assert.equal(shown.effective.limits.maxSessionsPerToken, 8);
+    assert.equal(shown.effective.live.people, 0);
+    assert.ok(!JSON.stringify(shown).includes("dummy-key") && !JSON.stringify(shown).includes(ADMIN), "no key or token is ever reported");
+    assert.equal((await call("POST", "/api/server-settings", { body: {} })).status, 404); // read only
     const made = await call("POST", "/api/users", { body: { name: "gina" } });
     assert.equal(made.status, 201);
     assert.equal(accounts.authenticate(made.json().token), "gina");
     assert.ok(made.json().command.includes(`--transport http simplemdm ${base}/mcp`), "connect line points at the server, not fly.dev");
-    for (const [method, path] of [["GET", "/api/tools"], ["GET", "/api/limits"], ["GET", "/api/retention"], ["GET", "/api/storage"], ["GET", "/api/logs"], ["PUT", "/api/key"], ["POST", "/api/storage/grow"], ["PUT", "/api/users-file"]]) {
+    for (const [method, path] of [["GET", "/api/tools"], ["GET", "/api/limits"], ["GET", "/api/retention"], ["GET", "/api/storage"], ["GET", "/api/logs"], ["POST", "/api/storage/grow"], ["PUT", "/api/users-file"]]) {
       const r = await call(method, path, { body: method === "GET" ? undefined : {} });
       assert.equal(r.status, 404, `${method} ${path}`);
       assert.match(r.json().error, /Fly app/);
@@ -1345,4 +1353,500 @@ test("by URL the page manages people, hides Fly-only routes and never runs the f
     http.closeAllConnections();
     http.close();
   }
+});
+
+// ── by URL: the SimpleMDM key is saved on the server (encrypted, write-only) ──
+test("by URL the key is checked upstream, saved on the server, never echoed, and never sent to fly", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "c".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-ui-"));
+  const accounts = new AccountStore(join(dir, ".accounts.json"));
+  const credentials = new CredentialStore(join(dir, ".credentials.enc"), ADMIN);
+  const simple = await stubSimpleMdm();
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  // The SERVER checks a candidate against ITS address; the page's own apiUrl is never contacted in URL mode.
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN, credentials, verifyCredentials: set => verifyCredentials(set, { simplemdmUrl: simple.url }) });
+  await new Promise(r => http.once("listening", r));
+  const { admin, call, sb } = await start({ app: "", adminToken: ADMIN, serverUrl: `http://127.0.0.1:${http.address().port}`, apiUrl: "http://127.0.0.1:9" });
+  try {
+    assert.equal((await call("PUT", "/api/key", { body: { key: "Z".repeat(64) } })).status, 400, "a key SimpleMDM rejects is never saved");
+    assert.deepEqual(credentials.names(), []);
+    const saved = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json().restartRequired, true);
+    assert.ok(!saved.text.includes(GOOD_KEY), "the key is never echoed");
+    assert.equal(credentials.load().SIMPLEMDM_API_KEY, GOOD_KEY);
+    assert.ok(!readFileSync(join(dir, ".credentials.enc"), "utf8").includes(GOOD_KEY), "encrypted on disk");
+    assert.equal((await call("GET", "/api/key")).status, 404, "no way to read it back");
+
+    const info = (await call("GET", "/api/server-settings")).json();
+    assert.deepEqual(info.effective.credentials, { saved: ["SIMPLEMDM_API_KEY"], unreadable: false, pendingRestart: true });
+    assert.equal(sb.calls().trim(), "", "the fly command was never run");
+  } finally {
+    await admin.close(); simple.close();
+    http.closeAllConnections(); http.close();
+  }
+});
+
+test("the server's credentials endpoint needs the admin token, is write-only, and is absent without a store", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "d".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-http-"));
+  const accounts = new AccountStore(join(dir, ".accounts.json"));
+  const withStore = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN, credentials: new CredentialStore(join(dir, ".credentials.enc"), ADMIN) });
+  const without = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+  await Promise.all([withStore, without].map(s => new Promise(r => s.once("listening", r))));
+  const url = s => `http://127.0.0.1:${s.address().port}/admin/credentials`;
+  const auth = { authorization: `Bearer ${ADMIN}`, "content-type": "application/json" };
+  try {
+    assert.equal((await fetch(url(withStore))).status, 401);
+    assert.equal((await fetch(url(withStore), { method: "PUT", body: "{}" })).status, 401);
+    assert.equal((await fetch(url(without), { headers: auth })).status, 404);
+    const put = await fetch(url(withStore), { method: "PUT", headers: auth, body: JSON.stringify({ set: { SIMPLEMDM_API_KEY: GOOD_KEY } }) });
+    assert.deepEqual(await put.json(), { set: ["SIMPLEMDM_API_KEY"], pendingRestart: true });
+    const got = await (await fetch(url(withStore), { headers: auth })).text();
+    assert.ok(!got.includes(GOOD_KEY));
+    assert.deepEqual(JSON.parse(got), { set: ["SIMPLEMDM_API_KEY"], unreadable: false, pendingRestart: true });
+    assert.equal((await fetch(url(withStore), { method: "PUT", headers: auth, body: JSON.stringify({ set: { PATH: "x" } }) })).status, 400);
+    assert.equal((await fetch(url(withStore), { method: "DELETE", headers: auth })).status, 405);
+  } finally {
+    for (const s of [withStore, without]) { s.closeAllConnections(); s.close(); }
+  }
+});
+
+test("an unreadable credential store is reported, refuses plain updates, and is replaced (old file kept) only on request", async () => {
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const dir = mkdtempSync(join(tmpdir(), "creds-unread-"));
+  const file = join(dir, ".credentials.enc");
+  new CredentialStore(file, "e".repeat(40)).update({ SIMPLEMDM_API_KEY: GOOD_KEY }, []); // saved under the OLD admin token
+  const ADMIN = "f".repeat(40);
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts: new AccountStore(join(dir, ".accounts.json")), adminToken: ADMIN, credentials: new CredentialStore(file, ADMIN) });
+  await new Promise(r => http.once("listening", r));
+  const url = `http://127.0.0.1:${http.address().port}/admin/credentials`;
+  const auth = { authorization: `Bearer ${ADMIN}`, "content-type": "application/json" };
+  const put = body => fetch(url, { method: "PUT", headers: auth, body: JSON.stringify(body) });
+  try {
+    assert.equal((await (await fetch(url, { headers: auth })).json()).unreadable, true);
+    const refused = await put({ set: { SIMPLEMDM_API_KEY: GOOD_KEY } });
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json()).unreadable, true);
+    const ok = await put({ set: { SIMPLEMDM_API_KEY: GOOD_KEY }, replaceUnreadable: true });
+    assert.equal(ok.status, 200);
+    assert.ok(readdirSync(dir).some(f => f.startsWith(".credentials.enc.unreadable-")), "the old file is kept aside, never deleted");
+    assert.equal((await (await fetch(url, { headers: auth })).json()).unreadable, false);
+  } finally {
+    http.closeAllConnections(); http.close();
+  }
+});
+
+test("an unreadable credential store turns SimpleMDM off instead of reviving the environment key", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const ADMIN = "g".repeat(40);
+  const run = file => JSON.parse(spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import("./dist/credentialPreload.js").then(m=>console.log(JSON.stringify({u:m.credentialsUnreadable,k:process.env.SIMPLEMDM_API_KEY??null})))'],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", MCP_ADMIN_TOKEN: ADMIN, MCP_CREDENTIAL_STORE: "1", MCP_CREDENTIALS_FILE: file, SIMPLEMDM_API_KEY: "old-env-key" } }).stdout.trim().split("\n").pop());
+  const file = join(mkdtempSync(join(tmpdir(), "creds-pre-")), ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "saved-key" }, []);
+  assert.deepEqual(run(file), { u: false, k: "saved-key" });
+  new CredentialStore(file, "h".repeat(40)).update({ SIMPLEMDM_API_KEY: "x" }, [], true); // now unreadable for ADMIN
+  assert.deepEqual(run(file), { u: true, k: null }, "the old environment key is not silently revived");
+});
+
+test("credential checks never follow a redirect and use only the addresses they are given", async () => {
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  const { createServer } = await import("node:http");
+  let leaked = 0;
+  const other = createServer((_q, r) => { leaked++; r.end("{}"); });
+  await new Promise(r => other.listen(0, "127.0.0.1", r));
+  const hop = createServer((_q, r) => { r.writeHead(307, { location: `http://127.0.0.1:${other.address().port}/account` }); r.end(); });
+  await new Promise(r => hop.listen(0, "127.0.0.1", r));
+  try {
+    const out = await verifyCredentials({ SIMPLEMDM_API_KEY: GOOD_KEY }, { simplemdmUrl: `http://127.0.0.1:${hop.address().port}` });
+    assert.ok(out.error, "a redirect is an error, not followed");
+    assert.equal(leaked, 0, "the second host never received the key");
+  } finally { hop.close(); other.close(); }
+});
+
+test("a missing admin token does not revive an older environment credential, and credential copies are never reports", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { isPrivateFileName } = await import("../dist/reportFiles.js");
+  const dir = mkdtempSync(join(tmpdir(), "creds-notoken-"));
+  const file = join(dir, ".credentials.enc");
+  new CredentialStore(file, "i".repeat(40)).update({ SIMPLEMDM_API_KEY: "saved-key" }, []);
+  const run = env => JSON.parse(spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import("./dist/credentialPreload.js").then(m=>console.log(JSON.stringify({u:m.credentialsUnreadable,k:process.env.SIMPLEMDM_API_KEY??null})))'],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", MCP_CREDENTIAL_STORE: "1", MCP_CREDENTIALS_FILE: file, SIMPLEMDM_API_KEY: "old-env-key", ...env } }).stdout.trim().split("\n").pop());
+  assert.deepEqual(run({}), { u: true, k: null }, "no admin token: the saved store cannot be read, so nothing from the environment is used");
+  assert.deepEqual(run({ MCP_ADMIN_TOKEN: "short" }), { u: true, k: null });
+  // Recovery keeps the unreadable file at its live path until the replacement is renamed over it, and keeps a copy.
+  const before = readFileSync(file);
+  const store = new CredentialStore(file, "j".repeat(40));
+  assert.throws(() => store.update({ SIMPLEMDM_API_KEY: "" }, [], true), /empty|too long/); // rejected before anything moves
+  assert.deepEqual(readFileSync(file), before, "a rejected recovery leaves the unreadable file exactly where it was");
+  store.update({ SIMPLEMDM_API_KEY: "new-key" }, [], true);
+  const copy = readdirSync(dir).find(f => f.startsWith(".credentials.enc.unreadable-"));
+  assert.ok(copy && readFileSync(join(dir, copy)).equals(before), "the old bytes are kept");
+  // Every form of the file is hidden from report tools, under the default name and a custom one.
+  for (const name of [".credentials.enc", ".credentials.enc.tmp", copy]) assert.equal(isPrivateFileName(name), true, name);
+  process.env.MCP_CREDENTIALS_FILE = join(dir, "vault.bin");
+  try {
+    for (const name of ["vault.bin", "vault.bin.tmp", "vault.bin.unreadable-2026"]) assert.equal(isPrivateFileName(name), true, name);
+  } finally { delete process.env.MCP_CREDENTIALS_FILE; }
+});
+
+test("a rotation through Fly refuses while a key is saved on the server, and report code never falls back to .env while credentials are locked", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "k".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-fly-"));
+  const credentials = new CredentialStore(join(dir, ".credentials.enc"), ADMIN);
+  credentials.update({ SIMPLEMDM_API_KEY: GOOD_KEY }, []);
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts: new AccountStore(join(dir, ".accounts.json")), adminToken: ADMIN, credentials });
+  await new Promise(r => http.once("listening", r));
+  const simple = await stubSimpleMdm();
+  const { admin, call } = await start({ adminToken: ADMIN, serverUrl: `http://127.0.0.1:${http.address().port}`, apiUrl: simple.url });
+  try {
+    const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 409, "a Fly rotation would be overridden by the saved key, so it refuses");
+    assert.deepEqual(credentials.names(), ["SIMPLEMDM_API_KEY"], "the saved key is untouched");
+  } finally {
+    await admin.close(); simple.close(); http.closeAllConnections(); http.close();
+  }
+  // Report code: a locked server never reads a key left in .env.
+  const cwd = mkdtempSync(join(tmpdir(), "creds-env-"));
+  writeFileSync(join(cwd, ".env"), "SIMPLEMDM_API_KEY=old-key-from-dotenv\n");
+  const { spawnSync } = await import("node:child_process");
+  const run = locked => spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(new URL("../dist/reports/cli/inputs.js", import.meta.url).href)}).then(m=>console.log(String(m.loadEnvKey())))`],
+    { cwd, encoding: "utf8", env: { PATH: process.env.PATH, ...(locked ? { MCP_CREDENTIALS_LOCKED: "1" } : {}) } }).stdout.trim();
+  assert.equal(run(false), "old-key-from-dotenv");
+  assert.equal(run(true), "null");
+});
+
+test("a credentials folder that cannot be searched is treated as present (fail closed), not absent", async () => {
+  const { credentialsPresent, CredentialStore } = await import("../dist/credentialStore.js");
+  const root = mkdtempSync(join(tmpdir(), "creds-perm-"));
+  const sub = join(root, "vault"); mkdirSync(sub);
+  const file = join(sub, ".credentials.enc");
+  new CredentialStore(file, "m".repeat(40)).update({ SIMPLEMDM_API_KEY: GOOD_KEY }, []);
+  assert.equal(credentialsPresent(join(root, "nothing-here")), false);
+  chmodSync(sub, 0o000);
+  try {
+    if (process.getuid?.() === 0) return; // root ignores folder permissions
+    assert.equal(credentialsPresent(file), true);
+    assert.throws(() => new CredentialStore(file, "m".repeat(40)).load(), /EACCES/);
+    assert.equal(new CredentialStore(file, "m".repeat(40)).unreadable, true);
+  } finally { chmodSync(sub, 0o700); }
+});
+
+test("Fly changes stop before touching Fly when the saved login cannot be cleared, and report the reason", async () => {
+  const { createServer } = await import("node:http");
+  const broken = createServer((_q, r) => { r.statusCode = 500; r.end("{}"); });
+  await new Promise(r => broken.listen(0, "127.0.0.1", r));
+  const simple = await stubSimpleMdm();
+  const { admin, call, sb } = await start({ adminToken: "n".repeat(40), serverUrl: `http://127.0.0.1:${broken.address().port}`, apiUrl: simple.url });
+  try {
+    const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 502);
+    assert.match(res.json().error, /Nothing was changed/);
+    assert.ok(!/secrets import/.test(sb.calls()), "Fly was never touched");
+  } finally { await admin.close(); simple.close(); broken.close(); }
+});
+
+test("an empty or remove-only recovery request is refused and leaves the unreadable store exactly where it was", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const dir = mkdtempSync(join(tmpdir(), "creds-emptyrec-"));
+  const file = join(dir, ".credentials.enc");
+  new CredentialStore(file, "t".repeat(40)).update({ SIMPLEMDM_API_KEY: GOOD_KEY }, []);
+  const before = readFileSync(file);
+  const now = new CredentialStore(file, "u".repeat(40));
+  for (const args of [[{}, [], true], [{}, ["SIMPLEMDM_API_KEY"], true]]) assert.throws(() => now.update(...args), /cannot be read/);
+  assert.deepEqual(readFileSync(file), before);
+  assert.deepEqual(readdirSync(dir), [".credentials.enc"], "no copy, no deletion");
+});
+
+test("saved credentials apply only to the HTTP server: a stdio client sharing the reports folder keeps its own key", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { spawnSync } = await import("node:child_process");
+  const ADMIN = "w".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-stdio-")), ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "http-servers-key" }, []);
+  const run = env => JSON.parse(spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import("./dist/credentialPreload.js").then(m=>console.log(JSON.stringify({k:process.env.SIMPLEMDM_API_KEY??null,u:m.credentialsUnreadable})))'],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MCP_CREDENTIAL_STORE: "1", MCP_CREDENTIALS_FILE: file, SIMPLEMDM_API_KEY: "stdio-own-key", ...env } }).stdout.trim().split("\n").pop());
+  assert.deepEqual(run({}), { k: "stdio-own-key", u: false }, "stdio without the admin token");
+  assert.deepEqual(run({ MCP_ADMIN_TOKEN: ADMIN }), { k: "stdio-own-key", u: false }, "stdio with the matching admin token");
+  assert.deepEqual(run({ MCP_ADMIN_TOKEN: ADMIN, MCP_TRANSPORT: "http" }), { k: "http-servers-key", u: false }, "the HTTP server does use it");
+});
+
+test("the Fly guard needs a well-formed answer, and accepts an older server only after /admin/settings confirms it", async () => {
+  const { createServer } = await import("node:http");
+  const make = (credentials, settings) => createServer((q, r) => {
+    const route = q.url === "/admin/credentials" ? credentials : q.url === "/admin/settings" ? settings : [404, "text/plain", "not found"];
+    r.writeHead(route[0], { "content-type": route[1] }); r.end(route[2]);
+  });
+  const run = async (credentials, settings) => {
+    const server = make(credentials, settings);
+    await new Promise(r => server.listen(0, "127.0.0.1", r));
+    const simple = await stubSimpleMdm();
+    const { admin, call, sb } = await start({ adminToken: "x".repeat(40), serverUrl: `http://127.0.0.1:${server.address().port}`, apiUrl: simple.url });
+    try { const res = await call("PUT", "/api/key", { body: { key: GOOD_KEY } }); return { status: res.status, touchedFly: /secrets import/.test(sb.calls()) }; }
+    finally { await admin.close(); simple.close(); server.close(); }
+  };
+  const html = await run([200, "text/html", "<html>sign in</html>"], [200, "application/json", "{}"]);
+  assert.deepEqual(html, { status: 502, touchedFly: false }, "a 200 that is not a credential status is indeterminate");
+  const legacy = await run([404, "text/plain", "not found"], [200, "application/json", JSON.stringify({ settings: {} })]);
+  assert.deepEqual(legacy, { status: 200, touchedFly: true }, "an older server (plain 404, settings answer) allows rotation");
+  const vague = await run([404, "text/plain", "not found"], [200, "application/json", "{}"]);
+  assert.deepEqual(vague, { status: 502, touchedFly: false }, "a settings answer that is not ours is indeterminate");
+  const stranger = await run([404, "text/plain", "not found"], [404, "text/plain", "not found"]);
+  assert.deepEqual(stranger, { status: 502, touchedFly: false }, "a 404 everywhere is not our server");
+});
+
+test("without MCP_CREDENTIAL_STORE=1 the saved file is never read, so the environment is the single credential source", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { spawnSync } = await import("node:child_process");
+  const ADMIN = "b".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-optin-")), ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "saved-key" }, []);
+  const run = env => JSON.parse(spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import("./dist/credentialPreload.js").then(m=>console.log(JSON.stringify({k:process.env.SIMPLEMDM_API_KEY??null,u:m.credentialsUnreadable})))'],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", MCP_ADMIN_TOKEN: ADMIN, MCP_CREDENTIALS_FILE: file, SIMPLEMDM_API_KEY: "env-key", ...env } }).stdout.trim().split("\n").pop());
+  assert.deepEqual(run({}), { k: "env-key", u: false }, "not opted in: the file is ignored, even a readable one");
+  assert.deepEqual(run({ MCP_ADMIN_TOKEN: "" }), { k: "env-key", u: false }, "not opted in and no admin token: nothing is locked");
+  assert.deepEqual(run({ MCP_CREDENTIAL_STORE: "1" }), { k: "saved-key", u: false }, "opted in: the saved key wins");
+});
+
+test("a success needs a real acknowledgment, and a one-key save never recovers an unreadable store on its own", async () => {
+  const { createServer } = await import("node:http");
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  // A proxy that answers 200 with a web page for the credentials route.
+  const proxy = createServer((_q, r) => { r.writeHead(200, { "content-type": "text/html" }); r.end("<html>sign in</html>"); });
+  await new Promise(r => proxy.listen(0, "127.0.0.1", r));
+  const a = await start({ app: "", adminToken: "c".repeat(40), serverUrl: `http://127.0.0.1:${proxy.address().port}` });
+  try {
+    const res = await a.call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 502, "an unrecognised 200 is not success");
+  } finally { await a.admin.close(); proxy.close(); }
+  // Unreadable store: the first save is refused with a flag; only an explicit recover goes through.
+  const ADMIN = "d".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-recover-"));
+  const file = join(dir, ".credentials.enc");
+  new CredentialStore(file, "e".repeat(40)).update({ SIMPLEMDM_API_KEY: GOOD_KEY }, []);
+  const simple = await stubSimpleMdm();
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts: new AccountStore(join(dir, ".accounts.json")), adminToken: ADMIN, credentials: new CredentialStore(file, ADMIN), verifyCredentials: set => verifyCredentials(set, { simplemdmUrl: simple.url }) });
+  await new Promise(r => http.once("listening", r));
+  const b = await start({ app: "", adminToken: ADMIN, serverUrl: `http://127.0.0.1:${http.address().port}` });
+  try {
+    const first = await b.call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(first.status, 409);
+    assert.equal(first.json().unreadable, true);
+    assert.deepEqual(readdirSync(dir).filter(f => f.startsWith(".credentials")), [".credentials.enc"], "nothing moved");
+    const second = await b.call("PUT", "/api/key", { body: { key: GOOD_KEY, recover: true } });
+    assert.equal(second.status, 200);
+    assert.ok(readdirSync(dir).some(f => f.includes(".unreadable-")), "the old file is kept");
+  } finally { await b.admin.close(); simple.close(); http.closeAllConnections(); http.close(); }
+});
+
+test("two processes saving to one credentials file always leave a complete, readable store and no stray temp files", async () => {
+  const { spawn } = await import("node:child_process");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const ADMIN = "f".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-race-"));
+  const file = join(dir, ".credentials.enc");
+  const worker = tag => new Promise((res, rej) => {
+    const c = spawn(process.execPath, ["--input-type=module", "-e",
+      `import { CredentialStore } from "./dist/credentialStore.js"; const s = new CredentialStore(${JSON.stringify(file)}, ${JSON.stringify(ADMIN)}); for (let i = 0; i < 40; i++) for (;;) { try { s.update({ SIMPLEMDM_API_KEY: "${tag}-" + i }, []); break; } catch (e) { if (!/in progress/.test(e.message)) throw e; } }`], { stdio: "ignore" });
+    c.on("exit", code => (code === 0 ? res() : rej(new Error(`worker ${tag} exited ${code}`))));
+  });
+  await Promise.all([worker("a"), worker("b")]);
+  assert.match(new CredentialStore(file, ADMIN).load().SIMPLEMDM_API_KEY, /^[ab]-\d+$/);
+  assert.deepEqual(readdirSync(dir), [".credentials.enc"], "no leftover temp files");
+});
+
+test("an opted-in HTTP server with the admin token starts with nothing configured, so the page can restore a key", async () => {
+  const { spawn } = await import("node:child_process");
+  const ADMIN = "g".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-start-"));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const child = spawn(process.execPath, ["dist/index.js"], { stdio: "ignore", env: { PATH: process.env.PATH, MCP_TRANSPORT: "http", PORT: String(port), MCP_CREDENTIAL_STORE: "1", MCP_ADMIN_TOKEN: ADMIN, REPORTS_DIR: dir, MCP_REPORTS_DIR: dir } });
+  try {
+    let up = false;
+    for (let i = 0; i < 50 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/healthz`)).status === 200; } catch { await new Promise(r => setTimeout(r, 200)); } }
+    assert.ok(up, "the server is running with no key and no saved file");
+  } finally { child.kill(); }
+});
+
+test("report code started by the server never reads .env, even when the server has no key at all", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "creds-envdot-"));
+  writeFileSync(join(cwd, ".env"), "SIMPLEMDM_API_KEY=old-key-from-dotenv\n");
+  const { spawnSync } = await import("node:child_process");
+  const url = new URL("../dist/reports/cli/inputs.js", import.meta.url).href;
+  const run = env => spawnSync(process.execPath, ["--input-type=module", "-e", `import(${JSON.stringify(url)}).then(m=>console.log(String(m.loadEnvKey())))`], { cwd, encoding: "utf8", env: { PATH: process.env.PATH, ...env } }).stdout.trim();
+  assert.equal(run({}), "old-key-from-dotenv", "standalone CLI use still finds .env");
+  assert.equal(run({ MCP_CREDENTIALS_LOCKED: "1" }), "null", "a server-started report with no key does not");
+  assert.equal(run({ MCP_CREDENTIALS_LOCKED: "1", SIMPLEMDM_API_KEY: "servers-key" }), "servers-key", "and uses the server's key when there is one");
+});
+
+test("a key or login is only accepted on a real JSON answer, and overlapping saves to different fields both survive", async () => {
+  const { createServer } = await import("node:http");
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { spawn } = await import("node:child_process");
+  const proxy = createServer((_q, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html>sign in</html>"); });
+  await new Promise(r => proxy.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${proxy.address().port}`;
+  try {
+    const out = await verifyCredentials({ SIMPLEMDM_API_KEY: GOOD_KEY }, { simplemdmUrl: base });
+    assert.match(out.error ?? "", /did not look like/, "a 200 sign-in page is not SimpleMDM");
+  } finally { proxy.close(); }
+  const ADMIN = "h".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-overlap-")), ".credentials.enc");
+  const worker = field => new Promise((res, rej) => {
+    const c = spawn(process.execPath, ["--input-type=module", "-e",
+      `import { CredentialStore } from "./dist/credentialStore.js"; const s = new CredentialStore(${JSON.stringify(file)}, ${JSON.stringify(ADMIN)}); for (let i = 0; i < 30; i++) for (;;) { try { s.update({ ${field}: "v-" + i }, []); break; } catch (e) { if (!/in progress/.test(e.message)) throw e; } }`], { stdio: "ignore" });
+    c.on("exit", code => (code === 0 ? res() : rej(new Error(`worker ${field} exited ${code}`))));
+  });
+  await Promise.all([worker("SIMPLEMDM_API_KEY"), worker("SIMPLEMDM_API_KEY")]);
+  const final = new CredentialStore(file, ADMIN).load();
+});
+
+test("restart status follows what is saved on disk, and a hidden credentials route cannot hide a saved key from the Fly guard", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const { createServer } = await import("node:http");
+  const ADMIN = "j".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-rev-")), ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "first" }, []);
+  const a = new CredentialStore(file, ADMIN), b = new CredentialStore(file, ADMIN); // two replicas sharing a volume
+  assert.deepEqual([a.pendingRestart, b.pendingRestart], [false, false]);
+  a.update({ SIMPLEMDM_API_KEY: "second" }, []); // replaces an existing key
+  assert.deepEqual([a.pendingRestart, b.pendingRestart], [true, true], "the other replica sees that its loaded key is stale");
+  // The Fly guard: credentials route hidden by a proxy (404) but settings report a saved key.
+  const proxy = createServer((q, r) => {
+    if (q.url === "/admin/credentials") { r.writeHead(404, { "content-type": "text/plain" }); return r.end("not found"); }
+    r.writeHead(200, { "content-type": "application/json" });
+    r.end(JSON.stringify({ settings: {}, effective: { credentials: { saved: ["SIMPLEMDM_API_KEY"], unreadable: false, pendingRestart: false } } }));
+  });
+  await new Promise(res => proxy.listen(0, "127.0.0.1", res));
+  const simple = await stubSimpleMdm();
+  const page = await start({ adminToken: "x".repeat(40), serverUrl: `http://127.0.0.1:${proxy.address().port}`, apiUrl: simple.url });
+  try {
+    const res = await page.call("PUT", "/api/key", { body: { key: GOOD_KEY } });
+    assert.equal(res.status, 409);
+    assert.ok(!/secrets import/.test(page.sb.calls()), "Fly was never touched");
+  } finally { await page.admin.close(); simple.close(); proxy.close(); }
+});
+
+test("a held credentials lock returns a retryable answer quickly instead of stalling the server", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const ADMIN = "k".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-lock-")), ".credentials.enc");
+  writeFileSync(`${file}.lock`, ""); // a writer that is still working (or just crashed)
+  const store = new CredentialStore(file, ADMIN);
+  const began = Date.now();
+  assert.throws(() => store.update({ SIMPLEMDM_API_KEY: "x" }, []), /in progress/);
+  assert.ok(Date.now() - began < 1000, "returned within a second, not several");
+});
+
+test("the checks need the real answer shape, and a stale writer or a mid-startup rotation cannot hide a change", async () => {
+  const { createServer } = await import("node:http");
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  const { CredentialStore, fileRevision } = await import("../dist/credentialStore.js");
+  for (const body of ['{"error":"bad key"}', "null", "{}", "[]"]) {
+    const s = createServer((_q, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(body); });
+    await new Promise(x => s.listen(0, "127.0.0.1", x));
+    try {
+      const out = await verifyCredentials({ SIMPLEMDM_API_KEY: GOOD_KEY }, { simplemdmUrl: `http://127.0.0.1:${s.address().port}` });
+      assert.match(out.error ?? "", /did not look like/, `a 200 with ${body} is not SimpleMDM`);
+    } finally { s.close(); }
+  }
+  const ADMIN = "m".repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), "creds-cas-")), ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "first" }, []);
+  // Restart status is measured from the exact file the preload applied, not from a later read.
+  const applied = fileRevision(file);
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "rotated-by-a-replica" }, []);
+  const http = new CredentialStore(file, ADMIN, applied);
+  assert.equal(http.pendingRestart, true, "a rotation between preload and HTTP startup is still pending");
+  // A writer that loaded an old snapshot cannot commit over a later save (compare-and-swap at commit).
+  const slow = new CredentialStore(file, ADMIN);
+  const real = slow.revision.bind(slow);
+  let calls = 0;
+  slow.revision = () => { calls++; if (calls === 1) { rmSync(`${file}.lock`, { force: true }); /* the lock expired while this writer was paused */ new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "winner" }, []); } return real(); };
+  assert.throws(() => slow.update({ SIMPLEMDM_API_KEY: "stale-writer" }, []), /in progress/);
+  assert.equal(new CredentialStore(file, ADMIN).load().SIMPLEMDM_API_KEY, "winner", "the later acknowledged save survives");
+});
+
+test("credential files are hidden whatever the letter case, and a rejected commit leaves no staged temp file behind", async () => {
+  const { isPrivateFileName } = await import("../dist/reportFiles.js");
+  for (const name of [".CREDENTIALS.ENC", ".Credentials.enc.Unreadable-2026", ".credentials.ENC.tmp"]) assert.equal(isPrivateFileName(name), true, name);
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const ADMIN = "p".repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), "creds-stage-"));
+  const file = join(dir, ".credentials.enc");
+  new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "one" }, []);
+  const slow = new CredentialStore(file, ADMIN);
+  const real = slow.revision.bind(slow);
+  slow.revision = () => { new CredentialStore(file, ADMIN).update({ SIMPLEMDM_API_KEY: "two" }, []); slow.revision = real; return real(); };
+  rmSync(`${file}.lock`, { force: true });
+  assert.throws(() => slow.update({ SIMPLEMDM_API_KEY: "stale" }, []), /in progress/);
+  assert.deepEqual(readdirSync(dir), [".credentials.enc"], "the staged temp file was removed");
+});
+
+test("an answer too large to check is inconclusive, and a save is flushed before it is acknowledged", async () => {
+  const { createServer } = await import("node:http");
+  const { verifyCredentials } = await import("../dist/credentialCheck.js");
+  const big = createServer((_q, res) => { res.writeHead(200, { "content-type": "application/json" }); const chunk = '"' + "y".repeat(1024 * 1024) + '",'; res.write("["); for (let i = 0; i < 20; i++) res.write(chunk); res.end("1]"); });
+  await new Promise(r => big.listen(0, "127.0.0.1", r));
+  try {
+    const out = await verifyCredentials({ SIMPLEMDM_API_KEY: GOOD_KEY }, { simplemdmUrl: `http://127.0.0.1:${big.address().port}` });
+    assert.match(out.error ?? "", /did not look like/, "an oversized answer never validates a key");
+  } finally { big.closeAllConnections(); big.close(); }
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const dir = mkdtempSync(join(tmpdir(), "creds-sync-"));
+  const store = new CredentialStore(join(dir, ".credentials.enc"), "q".repeat(40));
+  store.update({ SIMPLEMDM_API_KEY: "saved" }, []);
+  store.update({}, ["SIMPLEMDM_API_KEY"]); // removing the last value also works through the same path
+  assert.deepEqual(readdirSync(dir), [], "the file and every temp file are gone");
+});
+
+test("a recovery confirmed for an unreadable store is refused once someone else has restored it", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const file = join(mkdtempSync(join(tmpdir(), "creds-recover-")), ".credentials.enc");
+  const store = new CredentialStore(file, "r".repeat(40));
+  store.update({ SIMPLEMDM_API_KEY: "restored-first" }, []);
+  assert.throws(() => store.update({ SIMPLEMDM_API_KEY: "second-admin" }, [], true), /restored by someone else/);
+  assert.equal(store.load().SIMPLEMDM_API_KEY, "restored-first");
+});
+
+test("the first save creates a missing credentials folder", async () => {
+  const { CredentialStore } = await import("../dist/credentialStore.js");
+  const file = join(mkdtempSync(join(tmpdir(), "creds-mkdir-")), "new", "deeper", ".credentials.enc");
+  const store = new CredentialStore(file, "s".repeat(40));
+  store.update({ SIMPLEMDM_API_KEY: "first" }, []);
+  assert.equal(new CredentialStore(file, "s".repeat(40)).load().SIMPLEMDM_API_KEY, "first");
 });

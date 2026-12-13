@@ -8,6 +8,7 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 
 ## What's new
 
+- **Docker servers keep their own key (0.41.0).** With `MCP_CREDENTIAL_STORE=1` and the admin token, the admin page can replace the SimpleMDM API key on a Docker server. The server checks it first and keeps it encrypted on its volume, and it applies at the next restart. Opt-in, one server per volume.
 - **Admin page for any server (0.40.0).** Start it with `MCP_SERVER_URL=https://host` and `MCP_ADMIN_TOKEN` to manage people on a Docker container or any host that is not on Fly. See [`docs/fly-deploy.md`](docs/fly-deploy.md).
 - **Server-side accounts.** The server keeps its own people list on the volume as token hashes, so every admin computer sees the same list. Add, revoke, export and import people with `MCP_ADMIN_TOKEN`. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio) and [`docs/operations.md`](docs/operations.md).
 - **Safer remote use.** One token can hold at most 8 of the 25 sessions, tokens are compared as hashes, every response carries `nosniff`, and the write audit log records who made each remote call. See [`SECURITY.md`](SECURITY.md).
@@ -663,6 +664,8 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_HTTP_AUTH_FAIL_LIMIT` | No | `10` | Wrong bearer attempts per minute per source address before further wrong attempts get `429` (plus a global budget of 10x that); correct tokens are never throttled by failures; `0` disables. |
 | `MCP_HTTP_ALLOW_WRITES` | No | unset | Remote (HTTP) callers are read-only unless this is `true`. A second switch on top of `SIMPLEMDM_ALLOW_WRITES`, so enabling writes locally never silently gives every token holder write access. |
 | `MCP_HTTP_TOKENS` | HTTP mode | — | Per-person bearer tokens as `name:token,name:token` (min 32 chars each). Copied into the server account store on a start with no account file, only when `MCP_ADOPT_TOKENS=1` is set (otherwise the server refuses to start in that state); after that, editing it neither adds nor revokes anyone (see Server-side accounts in [`docs/fly-deploy.md`](docs/fly-deploy.md)). Logs show the name. |
+| `MCP_CREDENTIAL_STORE` | HTTP mode, optional | *(unset)* | Set to `1` to let the admin page, started with `MCP_SERVER_URL`, save the SimpleMDM key on the server (needs `MCP_ADMIN_TOKEN`). Off by default, so there is one credential source per deployment; Fly uses its secrets and never this. |
+| `MCP_CREDENTIALS_FILE` | HTTP mode, optional | `reports/.credentials.enc` | Where the admin page, started with `MCP_SERVER_URL`, saves the SimpleMDM key (encrypted with a key from `MCP_ADMIN_TOKEN`; applied at the next restart). |
 | `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
 | `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts` and `/admin/settings` and makes the admin page keep the people list on the server. Guard it like the admin page. |
 | `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). The file must be named `.accounts.json` or live outside `reports/`, because the report tools only hide that name. |

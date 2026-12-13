@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { dirname, basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ACCOUNTS_FILE_NAME } from "./accountStore.js";
+import { CREDENTIALS_FILE_NAME } from "./credentialStore.js";
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_LISTED = 500;
@@ -106,8 +107,13 @@ const isAuditPath = (real: string): boolean => {
  * setup scripts and admin page save (fly-<app>-token.txt, fly-<app>-admin-token.txt, fly-users.txt).
  * In a local Docker run that mounts reports/, the report tools would otherwise hand them to the model.
  */
+/** The saved-credentials file, its temp file and its "unreadable" copies, under the default name or MCP_CREDENTIALS_FILE's. */
+const isCredentialsFileName = (name: string): boolean =>
+  // Compared case-insensitively: on a case-insensitive volume another spelling opens the same file.
+  [CREDENTIALS_FILE_NAME, ...(process.env.MCP_CREDENTIALS_FILE ? [basename(process.env.MCP_CREDENTIALS_FILE)] : [])].some(base => { const lower = name.toLowerCase(), want = base.toLowerCase(); return lower === want || lower.startsWith(`${want}.`); });
+
 export const isPrivateFileName = (name: string): boolean =>
-  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || name === "fly-users.txt" || /^fly-.+token\.txt$/.test(name);
+  name === ACCOUNTS_FILE_NAME || name === `${ACCOUNTS_FILE_NAME}.tmp` || isCredentialsFileName(name) || name === "fly-users.txt" || /^fly-.+token\.txt$/.test(name);
 
 /** Like confineToReports, but not the reports folder itself: a run needs its own subfolder. */
 export function confineToSubfolder(input: string): string {
@@ -304,7 +310,7 @@ export function downloadUrl(rel: string): string {
 const tarGz = (dir: string, target: string): Promise<void> =>
   new Promise((done, fail) => {
     const temp = `${target}.tmp`;
-    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "--exclude", `${ACCOUNTS_FILE_NAME}*`, "--exclude", "fly-*token.txt", "--exclude", "fly-users.txt", "."], error => {
+    execFile("tar", ["-czf", temp, "-C", dir, "--exclude", ARCHIVE_NAME, "--exclude", `${ARCHIVE_NAME}.tmp`, "--exclude", `${ACCOUNTS_FILE_NAME}*`, "--exclude", `${CREDENTIALS_FILE_NAME}*`, ...(process.env.MCP_CREDENTIALS_FILE ? ["--exclude", `${basename(process.env.MCP_CREDENTIALS_FILE)}*`] : []), "--exclude", "fly-*token.txt", "--exclude", "fly-users.txt", "."], error => {
       try {
         if (error) throw error;
         renameSync(temp, target);

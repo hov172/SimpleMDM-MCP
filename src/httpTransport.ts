@@ -1,4 +1,6 @@
 import type { AccountStore } from "./accountStore.js";
+import { UnreadableStoreError, type CredentialStore } from "./credentialStore.js";
+import type { CheckResult } from "./credentialCheck.js";
 import { resolveDownload, sendDownload } from "./reportFiles.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
@@ -126,6 +128,10 @@ function isInitialize(body: unknown): boolean {
 export interface HttpLimits {
   /** Server-side accounts (hashed tokens), managed through /admin/accounts. */
   accounts?: AccountStore;
+  /** Where the admin page may save the SimpleMDM key (encrypted). Without it /admin/credentials answers 404. */
+  credentials?: CredentialStore;
+  /** Checks a candidate key against the address THIS server uses, before it is saved. */
+  verifyCredentials?: (set: Record<string, string>) => Promise<CheckResult>;
   /** Bearer token allowed to manage accounts. Without it the admin endpoints answer 404. */
   adminToken?: string;
   readonly maxSessions?: number;
@@ -135,12 +141,14 @@ export interface HttpLimits {
   readonly rateLimitPerMin?: number;
   /** Failed bearer attempts per minute per source address before it is blocked; 0 turns it off. */
   readonly authFailPerMin?: number;
+  /** Read-only facts about the running app for the admin page (version, tools, retention, safety). No secrets. */
+  readonly describe?: () => Record<string, unknown>;
 }
 
 /** Fixed-window counter with a bounded key set. Returns seconds to wait when over the limit, else 0. */
 class WindowCounter {
   private readonly windows = new Map<string, { start: number; count: number }>();
-  constructor(private readonly limit: number) {}
+  constructor(readonly limit: number) {}
 
   private current(key: string, now: number): { start: number; count: number } {
     let w = this.windows.get(key);
@@ -254,7 +262,39 @@ export function startHttpServer(
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
-    if (path === "/admin/settings") return req.method === "GET" ? json(200, { settings: liveSettings() }) : send(res, 405, "method not allowed");
+    if (path === "/admin/settings") {
+      if (req.method !== "GET") return send(res, 405, "method not allowed");
+      // `settings` is what the environment sets (null = not set); `effective` is what is in force, defaults included.
+      const effective = {
+        ...(limits.describe?.() ?? {}),
+        limits: { ratePerMinute: rate.limit, authFailPerMinute: failedPerSource, maxSessions, maxSessionsPerToken: MAX_SESSIONS_PER_OWNER, idleMinutes: Math.round(idleMs / 60_000), maxBodyMiB: MAX_BODY_BYTES / 1024 / 1024 },
+        live: { openSessions: sessions.size, people: accounts?.list().length ?? 0 },
+        credentials: limits.credentials ? { saved: limits.credentials.names(), unreadable: limits.credentials.unreadable, pendingRestart: limits.credentials.pendingRestart } : null,
+      };
+      return json(200, { settings: liveSettings(), effective });
+    }
+    if (path === "/admin/credentials") {
+      const store = limits.credentials;
+      if (!store) return send(res, 404, "not found");
+      // Write-only: only names are ever returned, never a value.
+      if (req.method === "GET") return json(200, { set: store.names(), unreadable: store.unreadable, pendingRestart: store.pendingRestart });
+      if (req.method !== "PUT") return send(res, 405, "method not allowed");
+      const body = await readJson(req) as { set?: unknown; unset?: unknown; replaceUnreadable?: unknown } | undefined;
+      try {
+        const candidate = body?.set && typeof body.set === "object" ? Object.fromEntries(Object.entries(body.set).filter(([, v]) => typeof v === "string")) as Record<string, string> : {};
+        if (limits.verifyCredentials && Object.keys(candidate).length) {
+          const checked = await limits.verifyCredentials(candidate);
+          if (checked.error) return json(400, { error: checked.error });
+        }
+        const names = store.update(body?.set, body?.unset, body?.replaceUnreadable === true);
+        const changed = [...Object.keys(body?.set && typeof body.set === "object" ? body.set : {}).map(n => `+${n}`), ...(Array.isArray(body?.unset) ? body.unset.map(n => `-${String(n)}`) : [])];
+        console.error(`[admin] credentials changed (names only): ${changed.join(" ") || "nothing"}`);
+        return json(200, { set: names, pendingRestart: true });
+      } catch (err) {
+        if (err instanceof UnreadableStoreError) return json(409, { error: err.message, unreadable: true });
+        return json(400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     let name: string;
     try {
       name = decodeURIComponent(path.slice("/admin/accounts".length).replace(/^\//, ""));
@@ -336,7 +376,7 @@ export function startHttpServer(
     const path = (req.url ?? "").split("?")[0];
     if (path === "/healthz") return send(res, 200, "ok");
     if (path.startsWith("/dl/")) return serveDownload(req, res);
-    if (path === "/admin/accounts" || path.startsWith("/admin/accounts/") || path === "/admin/settings") return serveAdmin(req, res, path);
+    if (path === "/admin/accounts" || path.startsWith("/admin/accounts/") || path === "/admin/settings" || path === "/admin/credentials") return serveAdmin(req, res, path);
     if (path !== "/mcp") return send(res, 404, "not found");
     // A valid token is never throttled by failures, so a forged address or a flood of bad guesses
     // cannot lock a real person out. Only wrong attempts are counted and answered with 429.
