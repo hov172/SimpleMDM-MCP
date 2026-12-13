@@ -8,6 +8,8 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 
 ## What's new
 
+- **0.41.5.** Custom token registries must live outside reports, and archives exclude private files and nested audit logs.
+
 - **Docker servers keep their own key (0.41.0).** With `MCP_CREDENTIAL_STORE=1` and the admin token, the admin page can replace the SimpleMDM API key on a Docker server. The server checks it first and keeps it encrypted on its volume, and it applies at the next restart. Opt-in, one server per volume.
 - **Admin page for any server (0.40.0).** Start it with `MCP_SERVER_URL=https://host` and `MCP_ADMIN_TOKEN` to manage people on a Docker container or any host that is not on Fly. See [`docs/fly-deploy.md`](docs/fly-deploy.md).
 - **Server-side accounts.** The server keeps its own people list on the volume as token hashes, so every admin computer sees the same list. Add, revoke, export and import people with `MCP_ADMIN_TOKEN`. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio) and [`docs/operations.md`](docs/operations.md).
