@@ -40,7 +40,9 @@ build-arg, so the running server and image label stay in sync automatically.
 1. **Bump** `package.json` `"version"` to `X.Y.Z`, then run
    `npm install --package-lock-only` to sync `package-lock.json`. Verify:
    `git grep -n '"version": "X.Y.Z"'` lists package.json + package-lock.json;
-   `git grep -n '"version": "<OLD>"'` returns nothing.
+   `git grep -n '"version": "<OLD>"'` returns nothing. Also move the pinned image tag in
+   `README.md` and `examples/` to `X.Y.Z` (`git grep -nE 'simplemdm-mcp:[0-9]+\.[0-9]+\.[0-9]+' README.md examples`);
+   `test/exampleVersions.test.mjs` fails if one is left behind.
 2. **CHANGELOG.md** — Keep a Changelog format. Contributors accumulate entries
    under an `[Unreleased]` heading.
    - If an `[Unreleased]` section exists: rename it to `## [X.Y.Z] - YYYY-MM-DD`.
@@ -55,7 +57,7 @@ build-arg, so the running server and image label stay in sync automatically.
 3. **Verify the build** — `npm run test`. This runs `tsc` then the
    `node --test` suite; it must exit 0 with all tests passing. `dist/` is
    gitignored — never stage build artifacts.
-4. **Commit** — `git add package.json package-lock.json CHANGELOG.md README.md` then
+4. **Commit** — `git add package.json package-lock.json CHANGELOG.md README.md examples` then
    `git commit -m "chore: release X.Y.Z"`.
 5. **Tag** — annotated: `git tag -a vX.Y.Z -m "Version X.Y.Z"`.
 6. **Push** — `git push origin main && git push origin vX.Y.Z`.
