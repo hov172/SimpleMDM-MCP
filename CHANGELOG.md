@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.6] - 2026-12-13
+
+- The admin page no longer lists or deletes the write audit folder (`audit_log`, or the folder named by `MCP_WRITE_AUDIT_DIR` in `fly.toml`).
+- A custom `MCP_ACCOUNTS_FILE` name is kept out of report listings, downloads and archives, like the default name.
+- The storage listing no longer reports a machine with no report folders as unreachable.
+
 ## [0.41.5] - 2026-12-13
 
 - Custom token registries must live outside reports. Report tools also exclude temporary copies of the default registry.

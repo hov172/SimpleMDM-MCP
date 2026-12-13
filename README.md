@@ -8,6 +8,8 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 
 ## What's new
 
+- **0.41.6.** The admin page protects the write audit folder, and a custom accounts file name stays private.
+
 - **0.41.5.** Custom token registries must live outside reports, and archives exclude private files and nested audit logs.
 
 - **Docker servers keep their own key (0.41.0).** With `MCP_CREDENTIAL_STORE=1` and the admin token, the admin page can replace the SimpleMDM API key on a Docker server. The server checks it first and keeps it encrypted on its volume, and it applies at the next restart. Opt-in, one server per volume.
