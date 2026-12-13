@@ -13,7 +13,7 @@ export function positiveIntEnv(name: string, fallback: number, min = 1): number 
 
 const REQUEST_TIMEOUT_MS = positiveIntEnv("SIMPLEMDM_TIMEOUT_MS", 30_000);
 const MAX_RETRIES = positiveIntEnv("SIMPLEMDM_MAX_RETRIES", 3, 0);
-const MAX_RETRY_AFTER_MS = 30_000; // an upstream "Retry-After: 3600" must not park a tool call for an hour
+const MAX_RETRY_AFTER_MS = 30_000; // an upstream "Retry-After: 3600" must not park a tool call for an hour: it is returned instead of retried
 const REPEATABLE_METHODS = new Set(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -39,8 +39,10 @@ export async function fetchWithRetry(upstream: string, url: string, init: Reques
       const retryable = res.status === 429 || (repeatable && res.status >= 500);
       if (retryable && attempt < MAX_RETRIES) {
         const retryAfter = Number(res.headers.get("retry-after"));
+        // A cooldown longer than the wait budget is returned as is: retrying sooner would burn every retry before it ends.
+        if (Number.isFinite(retryAfter) && retryAfter * 1000 > MAX_RETRY_AFTER_MS) return res;
         const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, MAX_RETRY_AFTER_MS)
+          ? retryAfter * 1000
           : Math.min(1000 * 2 ** attempt, 10_000);
         await sleep(delayMs);
         continue;
