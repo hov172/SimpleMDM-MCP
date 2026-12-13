@@ -194,7 +194,7 @@ These tools query a [MunkiReport](https://github.com/munkireport/munkireport-php
 
 
 **Deliberately not exposed** (present in the module, excluded here by design): `run_script` (executes commands on the MunkiReport server — blast radius out of proportion to MCP value), `clear_sync_runs` (destroys run history), the `api_devices` device-action passthrough (duplicates this server's own SimpleMDM write tools and would blur which API key acted), `save_config` (module config writes, including secrets), and the sync-runner `ingest`/`ingest_resources`/`ingest_commands`/`ingest_client_facts`/`webhook` endpoints (this server is not the module's sync runner — the one ingest it does use is `ingest_mcp_findings`, purpose-built for `push_munkireport_findings`). Note for module operators: the module accepts its **SimpleMDM API key as the sync token** for `save_config` — treat that key accordingly.
- Configure via `MUNKIREPORT_BASE_URL` and auth env vars (see [Environment variables](../README.md#environment-variables)), or via the optional Report-SimpleMDM local app bridge (`LOCAL_APP_MODE=true` with `LOCAL_APP_BASE_URL` and `LOCAL_APP_TOKEN`; `LOCAL_APP_TIMEOUT_MS` sets its timeout).
+ Configure via `MUNKIREPORT_BASE_URL` and auth env vars (see [Environment variables](../README.md#environment-variables)), or via the optional [Report-SimpleMDM](https://github.com/hov172/Report-SimpleMDM) local app bridge (`LOCAL_APP_MODE=true` with `LOCAL_APP_BASE_URL` and `LOCAL_APP_TOKEN`; `LOCAL_APP_TIMEOUT_MS` sets its timeout).
 
 | Tool | Description |
 |------|-------------|
