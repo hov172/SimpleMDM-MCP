@@ -3,8 +3,23 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-compatible-6E56CF.svg)](https://modelcontextprotocol.io)
+[![Build](https://github.com/hov172/SimpleMDM-MCP/actions/workflows/build.yml/badge.svg)](https://github.com/hov172/SimpleMDM-MCP/actions/workflows/build.yml)
 
-An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) that lets you query and manage your fleet using natural language through Claude Desktop, Claude Code, or any MCP-compatible client.
+> An MCP server for [SimpleMDM](https://simplemdm.com). Ask Claude in plain language about your Apple device fleet, and make changes only through a dry-run, confirm and audit gate.
+
+[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Run on Fly.io](#run-it-remotely-on-flyio) · [Tools](#tools) · [Security](#security) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md)
+
+## Overview
+
+SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com). It lets you query and manage your fleet using natural language through Claude Desktop, Claude Code, or any MCP-compatible client.
+
+| | |
+|---|---|
+| **System** | [SimpleMDM](https://simplemdm.com), through its API |
+| **Clients** | Claude Desktop, Claude Code, Codex, OpenCode, ChatGPT and other MCP clients |
+| **Run it** | From source, in Docker, or hosted on Fly.io with per-person, revocable bearer tokens |
+| **Writes** | Off by default (`SIMPLEMDM_ALLOW_WRITES`). Every write is planned, confirmed and audit-logged. See [Write safety](#write-safety). |
+| **Reports** | Fleet security audit, device-log audit, searchable inventory and config backup |
 
 ## What's new
 
@@ -13,6 +28,9 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - **0.41.6.** The admin page protects the write audit folder, and a custom accounts file name stays private.
 
 - **0.41.5.** Custom token registries must live outside reports, and archives exclude private files and nested audit logs.
+
+<details>
+<summary>Earlier highlights</summary>
 
 - **Docker servers keep their own key (0.41.0).** With `MCP_CREDENTIAL_STORE=1` and the admin token, the admin page can replace the SimpleMDM API key on a Docker server. The server checks it first and keeps it encrypted on its volume, and it applies at the next restart. Opt-in, one server per volume.
 - **Admin page for any server (0.40.0).** Start it with `MCP_SERVER_URL=https://host` and `MCP_ADMIN_TOKEN` to manage people on a Docker container or any host that is not on Fly. See [`docs/fly-deploy.md`](docs/fly-deploy.md).
@@ -23,10 +41,14 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 - **macOS 27.** The support table covers macOS 27 (Apple silicon only) and the Intel cut-offs were corrected.
 - **Docs.** A new [operations checklist](docs/operations.md), [architecture map](docs/architecture.md), and rewritten Fly steps (secrets over stdin, leak and restore procedures).
 
+</details>
+
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Contents
 
+- [Overview](#overview)
+- [What's new](#whats-new)
 - [What this lets you do](#what-this-lets-you-do)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
