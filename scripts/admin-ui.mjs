@@ -2,6 +2,7 @@
 // Local admin UI for the Fly.io deployment (Option A). Runs on YOUR computer only.
 //
 //   FLY_APP=<app> node scripts/admin-ui.mjs [--no-open]
+//   MCP_SERVER_URL=https://host[:port] MCP_ADMIN_TOKEN=... node scripts/admin-ui.mjs   (any server, e.g. Docker: people only)
 //
 // Serves a small page on 127.0.0.1 (port 47300, or any free port if that is busy) and prints a one-time link
 // and a 6-digit PIN. The link carries a
@@ -293,6 +294,19 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
+/**
+ * MCP_SERVER_URL must be the server's own address: https, or plain http only for this computer (a Docker
+ * port on localhost), because MCP_ADMIN_TOKEN travels in the Authorization header. No path, query or login part.
+ */
+export function serverUrlProblem(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return { error: "MCP_SERVER_URL is not a valid URL (example: https://mcp.example.edu or http://127.0.0.1:8080)." }; }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) return { error: "MCP_SERVER_URL must start with https:// (plain http is only allowed for localhost), so the admin token is not sent in the clear." };
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== "/" && u.pathname !== "")) return { error: "MCP_SERVER_URL must be just the address (scheme, host and port), with no path, query or login." };
+  return { url: u.origin };
+}
+
 export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.env.FLY_USERS_LEGACY === "1", registry, toolLists = join("reports", "fly-tool-lists.json"), limitsFile = join("reports", "fly-limits.json"), settingsFile = join("reports", "fly-admin-settings.json"), wake = null, wakeDelayMs = 3000, retentionFile = join("reports", "fly-retention.json"), pickFolder = process.platform === "darwin" ? pickFolderOnMac : null, pickFile = process.platform === "darwin" ? pickFileOnMac : null, flyToml = "fly.toml", apiUrl = DEFAULT_API_URL, adminToken, serverUrl = `https://${app}.fly.dev`, key, bootstrapCode, bootstrapPin, bootstrapTtlMs = DEFAULT_BOOTSTRAP_TTL_MS, log = console.log, idleMs = DEFAULT_IDLE_MS, onIdle = () => {} }) {
   // The saved copies of the tool lists, limits and retention are only read when there is no server
   // admin token. With one, the server's own live values are the truth, so every computer agrees.
@@ -324,8 +338,8 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
   };
 
   const connect = entry => {
-    const url = `https://${app}.fly.dev/mcp`;
-    return { name: entry.name, token: entry.token, url, command: `claude mcp add --scope user --transport http simplemdm-fly ${url} --header "Authorization: Bearer ${entry.token}"` };
+    const url = `${serverUrl}/mcp`;
+    return { name: entry.name, token: entry.token, url, command: `claude mcp add --scope user --transport http ${app ? "simplemdm-fly" : "simplemdm"} ${url} --header "Authorization: Bearer ${entry.token}"` };
   };
 
   const apply = async entries => {
@@ -747,10 +761,14 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       return { status: 200, body: { replaced: true, at: new Date().toISOString() } };
     });
 
+  // Without a Fly app (a server reached by URL, such as a Docker container) only the people list can be managed:
+  // everything else here runs the fly command.
+  const FLY_ONLY = /^\/api\/(key|storage|retention|limits|tools|logs|users-file)(\/|$)/;
   async function api(req, url) {
     const path = url.pathname;
+    if (!app && FLY_ONLY.test(path)) return { status: 404, body: { error: "That needs a Fly app. This page is connected to a server by URL, so it can only manage people." } };
     if (remote && req.method === "GET" && path === "/api/status") {
-      return { status: 200, body: { app, users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false } };
+      return { status: 200, body: { app: app || new URL(serverUrl).host, fly: Boolean(app), users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false } };
     }
     if (remote && req.method === "GET" && path === "/api/users") return { status: 200, body: { users: await remoteNames() } };
     if (remote && path === "/api/accounts/export" && req.method === "GET") {
@@ -936,13 +954,22 @@ async function main() {
     console.error(error.message);
     process.exit(1);
   }
-  const app = process.env.FLY_APP ?? "";
-  if (!APP_PATTERN.test(app)) {
-    console.error("Set FLY_APP to your Fly app name (3-30 chars: lowercase letters, digits, dashes).");
+  const serverUrl = process.env.MCP_SERVER_URL ? serverUrlProblem(process.env.MCP_SERVER_URL) : undefined;
+  if (serverUrl?.error) {
+    console.error(serverUrl.error);
+    process.exit(1);
+  }
+  const app = serverUrl ? "" : process.env.FLY_APP ?? "";
+  if (!serverUrl && !APP_PATTERN.test(app)) {
+    console.error("Set FLY_APP to your Fly app name (3-30 chars: lowercase letters, digits, dashes), or MCP_SERVER_URL for any other server.");
+    process.exit(1);
+  }
+  if (serverUrl && !process.env.MCP_ADMIN_TOKEN) {
+    console.error("MCP_SERVER_URL needs MCP_ADMIN_TOKEN (paste it with: read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN).");
     process.exit(1);
   }
   const flyBin = process.env.FLY_BIN ?? "fly";
-  if (!(await runFly(flyBin, ["auth", "whoami"])).ok) {
+  if (!serverUrl && !(await runFly(flyBin, ["auth", "whoami"])).ok) {
     console.error("Not logged in to Fly. Run: fly auth login");
     process.exit(1);
   }
@@ -961,6 +988,7 @@ async function main() {
   const idleMs = (Number.isFinite(idleMinutes) && idleMinutes > 0 ? idleMinutes : 30) * 60 * 1000;
   const admin = createAdminServer({
     app,
+    ...(serverUrl ? { serverUrl: serverUrl.url } : {}),
     flyBin,
     registry: usersFile,
     adminToken,
@@ -992,8 +1020,8 @@ async function main() {
     ({ port } = await admin.listen(0));
   }
   const url = `http://127.0.0.1:${port}/#c=${bootstrapCode}`;
-  console.log(`Admin UI for ${app}: ${url}`);
-  console.log(adminToken ? `People list: kept on the server (https://${app}.fly.dev/admin/accounts)` : `People list file: ${usersFile}`);
+  console.log(`Admin UI for ${app || serverUrl.url}: ${url}`);
+  console.log(adminToken ? `People list: kept on the server (${serverUrl?.url ?? `https://${app}.fly.dev`}/admin/accounts)` : `People list file: ${usersFile}`);
   console.log(`PIN: ${bootstrapPin}   (the page asks for it; three wrong tries burn the link)`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
   if (!args.noOpen) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});

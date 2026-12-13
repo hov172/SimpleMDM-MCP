@@ -281,6 +281,58 @@ scripts/fly-users.sh remove alice   # revoke
 FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
 ```
 
+**Not on Fly? Use the server's address instead.** For a Docker container or any host that runs the server in HTTP mode
+with `MCP_ADMIN_TOKEN` set (and the people list on a mounted volume), start the page with the address:
+
+```bash
+read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN
+MCP_SERVER_URL=http://127.0.0.1:8080 node scripts/admin-ui.mjs   # a container published on this computer
+MCP_SERVER_URL=https://mcp.example.edu node scripts/admin-ui.mjs # a server behind your own TLS
+```
+
+The address must be `https://`, or `http://` only for `localhost`/`127.0.0.1`, because the admin token is sent with every
+request; it must be just scheme, host and port. This mode manages **people** only (add, reset, revoke, export, import):
+the tool lists, limits, report storage, retention, API key and logs cards need the `fly` command and are hidden. Set those
+for a container with its environment variables, and restart it.
+
+### Docker hosted on another machine
+
+The container serves HTTP on `PORT` (default 8080, all interfaces) and does no TLS itself. Run it in HTTP mode with a volume for
+`reports/`, which holds the people list (`.accounts.json`) and the audit trail, and publish the port only to the host's own
+loopback when a proxy sits on the same machine:
+
+```bash
+docker run -d --name mcp --restart unless-stopped --env-file .env \
+  -e MCP_TRANSPORT=http -e MCP_ADMIN_TOKEN \
+  -v mcp-reports:/app/reports \
+  -p 127.0.0.1:8080:8080 simplemdm-mcp:<version>
+```
+
+`MCP_ADMIN_TOKEN` is 32+ characters; keep it out of `.env` files you commit and out of shell history. Then reach it in one of two ways:
+
+1. **TLS proxy (people connect this way too).** Any reverse proxy that passes the `Authorization` header and the `/mcp`, `/admin/...` and
+   `/healthz` paths straight through works. With Caddy, which gets a certificate on its own:
+
+   ```
+   mcp.example.edu {
+       reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   Use `MCP_SERVER_URL=https://mcp.example.edu` for the admin page, and `https://mcp.example.edu/mcp` in each person's client.
+2. **SSH tunnel (admin page only, nothing exposed).** Keep the port closed and forward it to your computer:
+
+   ```bash
+   ssh -N -L 8080:127.0.0.1:8080 you@docker-host
+   MCP_SERVER_URL=http://127.0.0.1:8080 node scripts/admin-ui.mjs
+   ```
+
+   Plain `http://` is accepted for `localhost` only, and the tunnel keeps it encrypted.
+
+Anyone who can reach the port can try the admin token, so restrict it with a firewall or VPN where you can. The admin page manages
+people only here: set tool lists, limits and retention as container environment variables and restart the container. Back up the
+`mcp-reports` volume (it holds the people list as token hashes), or export the people from the admin page.
+
 It listens on port 47300 by default (`ADMIN_UI_PORT` overrides; if 47300 is busy and you did not
 set `ADMIN_UI_PORT`, it uses any free port and says so). Settings and registries it writes under
 `reports/`: `fly-users.txt` (local-file mode only; the server's own list is `.accounts.json` on the volume), `fly-tool-lists.json`, `fly-limits.json`, `fly-retention.json`,

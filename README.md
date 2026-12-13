@@ -8,6 +8,7 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 
 ## What's new
 
+- **Admin page for any server (0.40.0).** Start it with `MCP_SERVER_URL=https://host` and `MCP_ADMIN_TOKEN` to manage people on a Docker container or any host that is not on Fly. See [`docs/fly-deploy.md`](docs/fly-deploy.md).
 - **Server-side accounts.** The server keeps its own people list on the volume as token hashes, so every admin computer sees the same list. Add, revoke, export and import people with `MCP_ADMIN_TOKEN`. See [Run it remotely on Fly.io](#run-it-remotely-on-flyio) and [`docs/operations.md`](docs/operations.md).
 - **Safer remote use.** One token can hold at most 8 of the 25 sessions, tokens are compared as hashes, every response carries `nosniff`, and the write audit log records who made each remote call. See [`SECURITY.md`](SECURITY.md).
 - **Safer writes.** SimpleMDM writes are no longer repeated after a timeout, confirm tokens are bound to one account and capped at 10 minutes, and high and critical writes carry the `destructiveHint` annotation. See [Write safety](#write-safety).
@@ -146,7 +147,7 @@ requests are rate limited and wrong bearer attempts are throttled (limits and de
 [`docs/fly-deploy.md`](docs/fly-deploy.md)), and `GET /healthz` is the unauthenticated health check. To manage
 people, tool lists and limits from a browser, run `FLY_APP=<your-app> node scripts/admin-ui.mjs`
 on your own computer (see [`docs/fly-deploy.md`](docs/fly-deploy.md)); it asks for a terminal PIN
-before the page opens.
+before the page opens. A server that is not on Fly (a Docker container, your own host) works too, for people only: `MCP_SERVER_URL=https://host MCP_ADMIN_TOKEN=... node scripts/admin-ui.mjs`.
 
 ---
 
@@ -755,7 +756,6 @@ How the server behaves on common API responses:
 - Prefer `get_fleet_summary` over `list_devices` for posture/KPI questions — it's one call.
 - All list tools auto-paginate at 100 records per page until every page is collected. No manual pagination needed.
 - Fleet-wide pagination is capped at `SIMPLEMDM_MAX_PAGES` pages (default 200 × 100 = 20k records). Raise it if your fleet is larger.
-- **Results are cached in-memory** (default TTL: 5 min, configurable via `SIMPLEMDM_CACHE_TTL_MS`). Repeated calls to the same list endpoint or fleet-analytics tool within the TTL window return instantly from cache with zero API calls. Write operations automatically invalidate affected cache entries so subsequent reads pick up changes.
 - For writes that touch many devices (e.g. `push_apps_to_group`), SimpleMDM queues server-side — check `list_script_jobs` / app install status a minute later rather than re-triggering.
 - The fleet-analytics tools (`get_top_installed_apps`, `get_app_coverage`, `get_compliance_violators`, etc.) issue 1 HTTP per device under a bounded worker pool. Tune `SIMPLEMDM_FLEET_CONCURRENCY` (default 8) up or down based on your tenant's rate-limit headroom.
 

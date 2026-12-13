@@ -604,6 +604,11 @@
       key = await signIn();
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
+      if (status.fly === false) {
+        // Connected by URL, not to a Fly app: only people can be managed here.
+        for (const id of ["tools-h", "limits-h", "storage-h", "retention-h", "key-h", "logs-h"]) $(id).closest("section").hidden = true;
+        $("app-name").title = "Server";
+      }
       serverAccounts = Boolean(status.serverAccounts);
       renderUsers(status.users);
       if (serverAccounts) {

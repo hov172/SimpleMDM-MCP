@@ -6,7 +6,7 @@ import { createServer as createHttpServer, request } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createAdminServer, parseArgs, resolveUsersFile, usersFileProblem } from "../scripts/admin-ui.mjs";
+import { createAdminServer, parseArgs, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
 
 const KEY = "k".repeat(48);
 const FAKE_FLY = `#!/usr/bin/env bash
@@ -1299,5 +1299,50 @@ test("without MCP_ADMIN_TOKEN the page refuses to add or remove people unless th
     assert.ok(!existsSync(sb.registry));
   } finally {
     await admin.close();
+  }
+});
+
+// ── a server reached by URL (for example Docker): people only, no Fly ───────
+test("MCP_SERVER_URL must be https, or http only for this computer, and just an address", () => {
+  assert.equal(serverUrlProblem("https://mcp.example.edu").url, "https://mcp.example.edu");
+  assert.equal(serverUrlProblem("http://127.0.0.1:8080/").url, "http://127.0.0.1:8080");
+  assert.equal(serverUrlProblem("http://localhost:8080").url, "http://localhost:8080");
+  for (const bad of ["http://mcp.example.edu", "ftp://x", "nonsense", "https://user:pw@h.example", "https://h.example/path", "https://h.example/?a=1", "https://h.example/#x"]) {
+    assert.ok(serverUrlProblem(bad).error, bad);
+  }
+});
+
+test("by URL the page manages people, hides Fly-only routes and never runs the fly command", async () => {
+  process.env.SIMPLEMDM_TEST_MODE = "true";
+  process.env.SIMPLEMDM_API_KEY = "dummy-key";
+  const { AccountStore } = await import("../dist/accountStore.js");
+  const { startHttpServer, parseTokens } = await import("../dist/httpTransport.js");
+  const { createServer: makeMcp } = await import("../dist/index.js");
+  const ADMIN = "u".repeat(40);
+  const accounts = new AccountStore(join(mkdtempSync(join(tmpdir(), "acct-url-")), ".accounts.json"));
+  const http = startHttpServer(makeMcp, parseTokens(undefined, undefined, true), 0, { accounts, adminToken: ADMIN });
+  await new Promise(r => http.once("listening", r));
+  const base = `http://127.0.0.1:${http.address().port}`;
+  const { admin, call, sb } = await start({ app: "", adminToken: ADMIN, serverUrl: base });
+  try {
+    const status = (await call("GET", "/api/status")).json();
+    assert.equal(status.fly, false);
+    assert.equal(status.app, new URL(base).host);
+    const made = await call("POST", "/api/users", { body: { name: "gina" } });
+    assert.equal(made.status, 201);
+    assert.equal(accounts.authenticate(made.json().token), "gina");
+    assert.ok(made.json().command.includes(`--transport http simplemdm ${base}/mcp`), "connect line points at the server, not fly.dev");
+    for (const [method, path] of [["GET", "/api/tools"], ["GET", "/api/limits"], ["GET", "/api/retention"], ["GET", "/api/storage"], ["GET", "/api/logs"], ["PUT", "/api/key"], ["POST", "/api/storage/grow"], ["PUT", "/api/users-file"]]) {
+      const r = await call(method, path, { body: method === "GET" ? undefined : {} });
+      assert.equal(r.status, 404, `${method} ${path}`);
+      assert.match(r.json().error, /Fly app/);
+    }
+    assert.equal((await call("DELETE", "/api/users/gina")).status, 200);
+    assert.equal(accounts.list().length, 0);
+    assert.equal(sb.calls().trim(), "", "the fly command was never run");
+  } finally {
+    await admin.close();
+    http.closeAllConnections();
+    http.close();
   }
 });

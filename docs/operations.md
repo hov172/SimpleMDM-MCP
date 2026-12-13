@@ -14,7 +14,7 @@ Restoring a snapshot or an old export brings back anyone revoked since it was ma
 
 ## People and tokens
 
-- Add, revoke and reset people on the admin page: `FLY_APP=<app> node scripts/admin-ui.mjs` (needs `MCP_ADMIN_TOKEN` in your shell; paste it with `read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN`).
+- Add, revoke and reset people on the admin page: `FLY_APP=<app> node scripts/admin-ui.mjs` (needs `MCP_ADMIN_TOKEN` in your shell; paste it with `read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN`). For a server that is not on Fly, such as a Docker container, use `MCP_SERVER_URL=https://host[:port]` instead of `FLY_APP` (see [fly-deploy.md](fly-deploy.md)).
 - A token is shown once. To rotate one, use **Reset token** (one saved update on the server; the old token stops working and that person's open sessions end).
 - Each token can hold 8 open sessions (25 across the server). A person with many client windows can hit the limit: see the 429 entry in [Troubleshooting](fly-deploy.md#troubleshooting).
 - `scripts/fly-users.sh add/remove/apply` refuse to run unless `FLY_USERS_LEGACY=1` is set: they edit only `MCP_HTTP_TOKENS`, which the server ignores after its first start. Use the admin page.
