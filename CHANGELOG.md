@@ -6,6 +6,20 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.3] - 2026-12-13
+
+_Documentation and help text only; no change in behaviour._
+
+### Fixed
+- `.env.example` comments no longer follow values on the same line: with `docker run --env-file` they became part of the value and the setting was silently ignored once uncommented.
+- The admin page and credential store are described correctly: by server address the page also saves the key with `MCP_CREDENTIAL_STORE=1`, and the docs no longer say the store cannot be enabled on Fly. The saved-credential markers are documented.
+- Docs and scripts no longer cite a version (0.42.0) this project never had: server-side accounts arrived in 0.39.0.
+- Test fixtures use generic names (`ACME-DEP-*`, `com.example.*`); the example Docker config pins the current version; `fly-setup.sh --help` no longer prints stray lines; the write-tool count, the architecture table and a stale comment are corrected.
+- The credential variables are in the Docker configuration table, and `MCP_HTTP_TOKENS` and `FLY_USERS_LEGACY` are documented.
+
+### Changed
+- The Report-SimpleMDM local app is linked wherever it is mentioned.
+
 ## [0.41.2] - 2026-12-13
 
 _Documentation only; no change in behaviour._
