@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.7] - 2026-12-13
+
+- A `Retry-After` longer than 30 seconds is returned at once instead of being cut short and retried early.
+
 ## [0.41.6] - 2026-12-13
 
 - The admin page no longer lists or deletes the write audit folder (`audit_log`, or the folder named by `MCP_WRITE_AUDIT_DIR` in `fly.toml`).

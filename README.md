@@ -8,6 +8,8 @@ An MCP (Model Context Protocol) server for [SimpleMDM](https://simplemdm.com) th
 
 ## What's new
 
+- **0.41.7.** A long `Retry-After` is returned at once instead of being retried early.
+
 - **0.41.6.** The admin page protects the write audit folder, and a custom accounts file name stays private.
 
 - **0.41.5.** Custom token registries must live outside reports, and archives exclude private files and nested audit logs.
