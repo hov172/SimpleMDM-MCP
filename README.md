@@ -776,7 +776,7 @@ live in [`docs/claude-code-permissions.md`](docs/claude-code-permissions.md), wi
 
 SimpleMDM enforces an API rate limit of roughly **60 requests per minute** per account. Tools that fan out across the fleet (bulk `list_devices` pagination, `push_apps_to_group`, `create_script_job` on large groups) can hit this quickly.
 
-The server now handles this automatically: on `429` responses it honors the `Retry-After` header when present, otherwise falls back to exponential backoff. Retries are capped by `SIMPLEMDM_MAX_RETRIES` (default 3). Only if retries are exhausted does the error reach Claude.
+The server now handles this automatically: on `429` responses it honors the `Retry-After` header when present (up to 30 seconds; a longer cooldown is returned at once instead of being retried early), otherwise falls back to exponential backoff. Retries are capped by `SIMPLEMDM_MAX_RETRIES` (default 3). Only if retries are exhausted does the error reach Claude.
 
 How the server behaves on common API responses:
 
