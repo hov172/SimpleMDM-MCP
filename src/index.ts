@@ -4239,7 +4239,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
 
     case "check_for_update": {
       const REPO = process.env.SIMPLEMDM_UPDATE_REPO ?? "hov172/SimpleMDM-MCP";
-      const ghToken = process.env.SIMPLEMDM_UPDATE_TOKEN; // needed while the repo is private
+      const ghToken = process.env.SIMPLEMDM_UPDATE_TOKEN; // only needed if you point updates at a private fork
       const current = PKG_VERSION;
       try {
         const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {

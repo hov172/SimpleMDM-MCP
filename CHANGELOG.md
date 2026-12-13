@@ -49,7 +49,7 @@ _Documentation only; no change in behaviour._
 
 ## [0.39.0] - 2026-12-13
 
-Brings in the platform hardening, server-side accounts and documentation audit developed in a sibling project over its 0.39 to 0.42.3 releases. No tools were added or removed: the registry still has 205 tools.
+Brings in the platform hardening, server-side accounts and documentation audit. No tools were added or removed: the registry still has 205 tools.
 
 ### Added
 - **Server-side accounts.** The server keeps its own people list on the volume (`reports/.accounts.json`, SHA-256 hashes only), so every admin computer sees the same list. Set `MCP_ADMIN_TOKEN` (32+ characters) to turn on `GET/POST /admin/accounts` and `DELETE /admin/accounts/<name>`. People in `MCP_HTTP_TOKENS` are copied in on the first start, and editing that variable afterwards changes nothing. `MCP_ACCOUNTS_FILE` moves the file.

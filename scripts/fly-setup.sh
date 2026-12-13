@@ -30,7 +30,7 @@ HEALTH_DELAY="${HEALTH_DELAY:-5}"
 NAME_PATTERN='^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$'
 REGION_PATTERN='^[a-z]{3}$'
 
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "Error: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 

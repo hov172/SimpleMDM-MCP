@@ -15,8 +15,8 @@ const { buildRecommendations } = await import("../dist/analytics/recommendations
 const INPUTS = {
   certAudit: { warning: "renew_now", days_until_expiry: 12, expires_at: "2026-08-09" },
   depAudit: { servers: [
-    { server_name: "EXAMPLE-DEP-1", warning: "renew_soon", days_until_expiry: 40 },
-    { server_name: "EXAMPLE-DEP-2", warning: "expired", days_until_expiry: -3 },
+    { server_name: "ACME-DEP-1", warning: "renew_soon", days_until_expiry: 40 },
+    { server_name: "ACME-DEP-2", warning: "expired", days_until_expiry: -3 },
   ]},
   complianceViolators: {
     violators: [
@@ -60,9 +60,9 @@ test("expired/renew_now certs and DEP tokens are critical; renew_soon is warning
   assert.equal(apns.severity, "critical");
   assert.equal(apns.remediation.type, "manual");
   const depCritical = recs.find((r) => r.category === "dep" && r.severity === "critical");
-  assert.match(depCritical.summary, /EXAMPLE-DEP-2/);
+  assert.match(depCritical.summary, /ACME-DEP-2/);
   const depWarning = recs.find((r) => r.category === "dep" && r.severity === "warning");
-  assert.match(depWarning.summary, /EXAMPLE-DEP-1/);
+  assert.match(depWarning.summary, /ACME-DEP-1/);
 });
 
 test("compliance groups map to prompts with affected counts", () => {

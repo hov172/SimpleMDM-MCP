@@ -12,7 +12,7 @@
 #   FLY_APP=<app> scripts/fly-users.sh apply          push the registry to Fly again
 #
 # Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path). add/remove/apply need FLY_USERS_LEGACY=1.
-# NOT for any server that has started once on 0.42.0 or later (it keeps its own people list): there, add and
+# NOT for any server that has started once on 0.39.0 or later (it keeps its own people list): there, add and
 # remove here change only MCP_HTTP_TOKENS, which the server ignores after its first start, so "remove"
 # does not revoke anyone. Use the admin page or /admin/accounts instead (docs/fly-deploy.md).
 set -euo pipefail
@@ -55,11 +55,11 @@ connect_command() {
 }
 
 case "${1:-}" in add|remove|apply)
-  # This script only edits MCP_HTTP_TOKENS, which a server on 0.42.0 or later copies into its own people
+  # This script only edits MCP_HTTP_TOKENS, which a server on 0.39.0 or later copies into its own people
   # list once, on its first start, and ignores afterwards. It cannot see that list, so after the first
   # start "remove" would report success while the person still connects. Refuse unless asked explicitly.
   if [[ "${FLY_USERS_LEGACY:-}" != "1" ]]; then
-    echo "Refusing: this script cannot add or revoke anyone on a server that has already started on 0.42.0 or later" >&2
+    echo "Refusing: this script cannot add or revoke anyone on a server that has already started on 0.39.0 or later" >&2
     echo "(it keeps its own people list). Use the admin page or /admin/accounts (docs/fly-deploy.md)." >&2
     echo "Only for the very first deploy, before the server has ever started, set FLY_USERS_LEGACY=1." >&2
     exit 1

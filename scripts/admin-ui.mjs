@@ -2,7 +2,7 @@
 // Local admin UI for the Fly.io deployment (Option A). Runs on YOUR computer only.
 //
 //   FLY_APP=<app> node scripts/admin-ui.mjs [--no-open]
-//   MCP_SERVER_URL=https://host[:port] MCP_ADMIN_TOKEN=... node scripts/admin-ui.mjs   (any server, e.g. Docker: people only)
+//   MCP_SERVER_URL=https://host[:port] MCP_ADMIN_TOKEN=... node scripts/admin-ui.mjs   (any server, e.g. Docker)
 //
 // Serves a small page on 127.0.0.1 (port 47300, or any free port if that is busy) and prints a one-time link
 // and a 6-digit PIN. The link carries a
@@ -10,9 +10,11 @@
 // It manages per-person MCP tokens. With MCP_ADMIN_TOKEN set it uses the server's /admin/accounts
 // endpoints; otherwise it uses the registry file shared with scripts/fly-users.sh (reports/fly-users.txt)
 // and applies it to Fly with `fly secrets import` over stdin.
-// It also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
+// On Fly it also edits the tool allow/deny lists (stored in reports/fly-tool-lists.json and applied as
 // Fly secrets, which override fly.toml) and can REPLACE the SimpleMDM API key. The key is
-// write-only: validated against SimpleMDM, sent to Fly over stdin, never stored or readable.
+// write-only: validated, sent to Fly over stdin, never stored by this page or readable.
+// By server address (MCP_SERVER_URL) it manages people, shows the server's settings read-only and, when the
+// server runs with MCP_CREDENTIAL_STORE=1, replaces the key: the SERVER saves it encrypted on its volume.
 // Exits after 30 minutes idle.
 //
 // Options: --users-file PATH (where the people list is kept), --no-open.

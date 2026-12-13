@@ -16,7 +16,7 @@
 
   Optional: FLY_BIN (path to flyctl), FLY_USERS_FILE (registry path). add/remove/apply need FLY_USERS_LEGACY=1.
 
-  NOT for any server that has started once on 0.42.0 or later (it keeps its own people list): add and remove
+  NOT for any server that has started once on 0.39.0 or later (it keeps its own people list): add and remove
   here change only MCP_HTTP_TOKENS, which the server ignores after its first start, so remove does not
   revoke anyone. Use the admin page or /admin/accounts instead (docs/fly-deploy.md).
 #>
@@ -73,10 +73,10 @@ function Show-Connect([string]$Who) {
 }
 
 if ($Command -in 'add', 'remove', 'apply') {
-  # This script only edits MCP_HTTP_TOKENS, which a server on 0.42.0 or later copies into its own people
+  # This script only edits MCP_HTTP_TOKENS, which a server on 0.39.0 or later copies into its own people
   # list once, on its first start, and ignores afterwards. It cannot see that list, so refuse unless asked.
   if ($env:FLY_USERS_LEGACY -ne '1') {
-    Write-Host 'Refusing: this script cannot add or revoke anyone on a server that has already started on 0.42.0 or later (it keeps its own people list). Use the admin page or /admin/accounts (docs/fly-deploy.md). Only for the very first deploy, before the server has ever started, set FLY_USERS_LEGACY=1.' -ForegroundColor Red
+    Write-Host 'Refusing: this script cannot add or revoke anyone on a server that has already started on 0.39.0 or later (it keeps its own people list). Use the admin page or /admin/accounts (docs/fly-deploy.md). Only for the very first deploy, before the server has ever started, set FLY_USERS_LEGACY=1.' -ForegroundColor Red
     exit 1
   }
   Write-Host 'Note: FLY_USERS_LEGACY=1. This edits MCP_HTTP_TOKENS only; a server that has started once ignores it.' -ForegroundColor Yellow

@@ -26,8 +26,9 @@ MCP client --HTTP /mcp--> src/httpTransport.ts --+          |
 | Report files | `src/reportFiles.ts` | Confines every path to `reports/`, hides the people list and saved tokens, signs download links and applies retention. |
 | HTTP mode | `src/httpTransport.ts` | `/mcp`, `/healthz`, `/dl/` and `/admin/*`, with rate limits, failed-login throttling and session ownership. |
 | People list | `src/accountStore.ts` | SHA-256 token hashes in `reports/.accounts.json`, with signed export and import. |
+| Saved credentials | `src/credentialStore.ts`, `src/credentialPreload.ts`, `src/credentialCheck.ts` | Opt-in encrypted file `reports/.credentials.enc` that the admin page (by server address) fills; checked against the real service first, applied at the next restart. |
 | Admin page | `scripts/admin-ui.mjs`, `scripts/admin-ui/` | A local page on `127.0.0.1` (PIN and one-time link). It uses the server's `/admin/*` endpoints when `MCP_ADMIN_TOKEN` is set, and local files plus the `fly` command otherwise. |
-| Apple data | `src/appleSchemas.ts`, `src/appleModels.ts`, `data/` | Device-management schemas (refreshed by `scripts/sync-apple-device-schemas.mjs`) and model names. |
+| Apple data | `src/appleSchemas.ts`, `data/` | Device-management schemas (refreshed by `scripts/sync-apple-device-schemas.mjs`) and model names. |
 
 ## Where state lives
 
@@ -35,5 +36,6 @@ MCP client --HTTP /mcp--> src/httpTransport.ts --+          |
 |---|---|---|
 | Read cache, confirm tokens, sessions | memory | No |
 | People list | `reports/.accounts.json` (on the Fly volume) | Yes |
+| Saved credentials (opt-in) | `reports/.credentials.enc` (encrypted, on the volume) | Yes |
 | Reports | `reports/` | Yes on the Fly volume |
 | Write audit trail | `MCP_WRITE_AUDIT_DIR` (on Fly: `/app/reports/audit_log`) | Yes on Fly; in a local `--rm` container only if mounted |

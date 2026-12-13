@@ -17,7 +17,6 @@
 | [`operations.md`](operations.md) | Day-to-day checklist for the person running the deployment: backups, people and tokens, rotation, leaks, updating, taking it down |
 | [`fly-deploy.md`](fly-deploy.md) | Deploy on Fly.io: one-command script (bash/PowerShell), manual steps, GitHub Actions, configuration reference |
 | [`architecture.md`](architecture.md) | Where each part of the server lives and where its state is kept |
-| `superpowers/` (local only, gitignored) | Dated design specs and plans kept on the author's machine; not in the repository. |
 | [`fly-connect.md`](fly-connect.md) | Instructions for someone else to connect to a hosted server (Claude Code, Claude Desktop, Inspector) |
 
 The top-level [README](../README.md) covers what the server does, install/quick start,

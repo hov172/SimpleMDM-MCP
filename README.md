@@ -206,8 +206,7 @@ docker build -t simplemdm-mcp .
 >
 > **Upgrading a clone from v0.30.3 or earlier:** the repository history was
 > rewritten at v0.30.4 (a committed log file containing tenant data was purged).
-> A plain `git pull` will fail — run
-> re-clone, or commit or stash your changes first and then run `git fetch origin && git reset --hard origin/main` (it discards local work).
+> A plain `git pull` will fail. Re-clone, or commit or stash your changes first and then run `git fetch origin` followed by a hard reset to `origin/main` (this discards local work).
 
 Edit `.env` and set your required values before running the container.
 
@@ -705,6 +704,7 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_WRITE_AUDIT_DIR` | No | `audit_log` | Directory for the write-safety JSONL audit trail (relative paths resolve under the install root). |
 | `SIMPLEMDM_API_URL` | No | `https://a.simplemdm.com/api/v1` | Read only by `scripts/fly-setup.*` and `scripts/admin-ui.mjs` (testing only; leave unset). The server itself always uses the SimpleMDM API base URL built into `src/simplemdm-client.ts`. |
 | `FLY_APP` | Admin UI | — | Fly app name for `scripts/admin-ui.mjs`. |
+| `FLY_USERS_LEGACY` | No | *(unset)* | `1` lets `scripts/fly-users.*` run on a Fly app whose server has never started (first deploy only). Afterwards use the admin page. |
 | `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin page. |
 | `ADMIN_UI_PORT` | No | `47300` | Local admin page port. Unset: tries 47300, then any free port; an explicit value never falls back. |
 | `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. |

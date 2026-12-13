@@ -1,7 +1,7 @@
 # Write Safety — Deep Dive
 
 The write-safety layer (added in 0.36.0) makes write-enabled operation safe by
-default: every one of the 87 SimpleMDM write tools is risk-tiered, previewable via
+default: every one of the 87 write tools (84 SimpleMDM plus 3 MunkiReport) is risk-tiered, previewable via
 `dry_run`, audit-logged, and — for the dangerous tiers — impossible to execute
 in a single call. It exists so that an LLM client (or a confused human) can
 never wipe, unenroll, or delete anything without an explicit second step.
