@@ -6,6 +6,14 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.41.2] - 2026-12-13
+
+_Documentation only; no change in behaviour._
+
+### Changed
+- The Quick Start now lists every way to set the server up (read-only, writes, MunkiReport, from source, a shared server on Docker or Fly) and explains how to start the admin page for Fly or for a Docker server by address.
+- The README no longer says the admin page manages "people only" on a server that is not on Fly, and the section is headed "Admin page".
+
 ## [0.41.1] - 2026-12-13
 
 _Documentation only; no change in behaviour._
