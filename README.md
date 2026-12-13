@@ -701,7 +701,7 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_CREDENTIALS_FILE` | HTTP mode, optional | `reports/.credentials.enc` | Where the admin page, started with `MCP_SERVER_URL`, saves the SimpleMDM key (encrypted with a key from `MCP_ADMIN_TOKEN`; applied at the next restart). |
 | `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
 | `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts`, `/admin/settings` and (only with `MCP_CREDENTIAL_STORE=1`) `/admin/credentials`, and makes the admin page keep the people list on the server. Guard it like the admin page. |
-| `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). The file must be named `.accounts.json` or live outside `reports/`, because the report tools only hide that name. |
+| `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). If it sits inside `reports/`, the report tools hide it under whatever name you give it. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
 | `SIMPLEMDM_CONFIRM_MODE` | No | `on` | `off` lets high/critical write tools execute without a confirm token (read per call; logs a stderr warning at startup when writes are enabled). See [Write safety](#write-safety). |
 | `SIMPLEMDM_CONFIRM_TTL_SECONDS` | No | `120` | Confirm-token lifetime in seconds; invalid values fall back to `120` with a stderr warning, and values above `600` are capped at `600`. |

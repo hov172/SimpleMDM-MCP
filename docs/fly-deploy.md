@@ -102,7 +102,7 @@ it needs are the same: an app name unique across Fly, internal port **8080**, an
 - **Tokens:** set `MCP_HTTP_TOKEN` (one shared token) and/or `MCP_HTTP_TOKENS`
   (`name:token,name:token`, one per person). Every token must be at least 32 characters
   or the server refuses to start. Names are letters, digits, `-` and `_` (max 32); `default` is reserved for the shared token.
-- **Server-side accounts:** the server keeps the people list on the volume as token hashes (`reports/.accounts.json`, override with `MCP_ACCOUNTS_FILE`; the file must be named `.accounts.json` or live outside `reports/`, because the report tools only hide that exact name). `MCP_HTTP_TOKENS` is copied in once, and only when you ask: on a start with no account file, set `MCP_ADOPT_TOKENS=1` (then unset it and `MCP_HTTP_TOKENS`). Without that flag the server refuses to start in that state, because a replaced volume looks the same as a first start and would bring back anyone revoked since. Once the file exists, `MCP_HTTP_TOKENS` is ignored: editing it later, including `fly-users.sh add/remove/apply`, neither adds nor revokes anyone. To manage people after that first start, set `MCP_ADMIN_TOKEN` and use the admin page or `/admin/accounts`. See "Server-side accounts" below.
+- **Server-side accounts:** the server keeps the people list on the volume as token hashes (`reports/.accounts.json`, override with `MCP_ACCOUNTS_FILE`; if it sits inside `reports/`, the report tools hide it under whatever name you give it). `MCP_HTTP_TOKENS` is copied in once, and only when you ask: on a start with no account file, set `MCP_ADOPT_TOKENS=1` (then unset it and `MCP_HTTP_TOKENS`). Without that flag the server refuses to start in that state, because a replaced volume looks the same as a first start and would bring back anyone revoked since. Once the file exists, `MCP_HTTP_TOKENS` is ignored: editing it later, including `fly-users.sh add/remove/apply`, neither adds nor revokes anyone. To manage people after that first start, set `MCP_ADMIN_TOKEN` and use the admin page or `/admin/accounts`. See "Server-side accounts" below.
 - **Many people at once.** Each client gets its own independent MCP session (up to 25 in total, 8 per token, so one token cannot fill every slot).
   A session belongs to the token that opened it, and idle sessions expire after about 30 idle minutes (checked every 5 minutes).
   Logs show the token *name*, the client address and User-Agent when a session opens (never the token).
@@ -556,7 +556,7 @@ and lets you open a folder (**Files**) and **Download** any file up to 20 MB to 
 a folder (after a confirmation), or **Grow volume** (2 to 10 GB; a volume can grow but never shrink,
 and Fly bills by size). It works through `fly ssh` and `fly volumes`: folder and file names are checked
 against strict patterns and against what the machine itself listed before anything is fetched or
-deleted, deleting removes one named folder at a time, and downloads are checked against the listed
+deleted, deleting removes one named folder at a time (never the write audit folder, `audit_log`, which is not listed), and downloads are checked against the listed
 size. Downloads go from Fly to your computer through the local page; they are not logged beyond the
 file name and size.
 
