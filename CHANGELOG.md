@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-13
+
 Brings in the platform hardening, server-side accounts and documentation audit developed in a sibling project over its 0.39 to 0.42.3 releases. No tools were added or removed: the registry still has 205 tools.
 
 ### Added
