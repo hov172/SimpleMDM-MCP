@@ -51,6 +51,7 @@ import { afterToolCall, onToolError } from "./findings/middleware.js";
 import { WRITE_TIERS, CONFIRM_TIERS, type RiskTier } from "./safety/tiers.js";
 import { canonicalArgsHash, issueToken, redeemToken } from "./safety/confirm.js";
 import { redactArgs, writeAuditEntry, readAuditEntries, type AuditEntry, type AuditPhase, type AuditOutcome } from "./safety/audit.js";
+import { hideUsernamesEnabled, sharedHider } from "./safety/hideUsernames.js";
 import { runReport } from "./reports/cli.js";
 import { writeReportExtras } from "./reports/engine/extras.js";
 import { compareVersions } from "./reports/domain/sofa-eval.js";
@@ -1990,6 +1991,7 @@ export const TOOLS: Tool[] = [
       findings_exclude: { type: "string", description: "Comma-separated finding types to drop from the report (noise control), e.g. 'assigned-app-missing'. Excluded counts are disclosed in summary.txt." },
       report_only: { type: "boolean", description: "Write only the rendered report + summary + manifest (plus report-table.csv for roster/flat styles); skip the data CSV exports. Not valid with format 'csv'." },
       raw: { type: "boolean", description: "Also write redacted raw device JSON (secrets are always redacted)." },
+      no_users: { type: "boolean", description: "Skip the per-device user accounts entirely: no usernames are fetched and users.csv is not written. A search that uses a user term then errors." },
       out_dir: { type: "string", description: "Custom output directory path." },
     }}},
 
@@ -5047,7 +5049,32 @@ handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async 
   return { tools: isRemote && !remoteWritesAllowed() ? visible.filter(t => !WRITE_TOOLS.has(t.name)) : visible };
 }));
 
-handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+// When MCP_HIDE_USERNAMES is on, codes in the caller's arguments become real names again, and every
+// result (text or JSON, errors included) is filtered before it leaves the server. See safety/hideUsernames.ts.
+type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+function filterUsernames(result: ToolResult, tool: string): ToolResult {
+  const hider = sharedHider();
+  hider.learnFromReports(reportsRoot());
+  const filtered = result.content.map((part) => {
+    if (part.type !== "text") return part;
+    let parsed: unknown;
+    try { parsed = JSON.parse(part.text); } catch { return { ...part, text: hider.redactText(part.text) }; }
+    // A non-text report file cannot be filtered, so it is not handed to the model.
+    if (tool === "read_report_file" && (parsed as { encoding?: string })?.encoding === "base64") {
+      return { ...part, text: "Error: this file is not plain text, so usernames in it cannot be hidden. Open it yourself instead." };
+    }
+    return { ...part, text: JSON.stringify(hider.redact(parsed)) };
+  });
+  return { ...result, content: filtered };
+}
+
+export const withHiddenUsernames = (inner: (req: any, extra: any) => Promise<ToolResult>) => async (req: any, extra: any): Promise<ToolResult> => {
+  if (!hideUsernamesEnabled()) return inner(req, extra);
+  const restored = { ...req, params: { ...req.params, arguments: sharedHider().restore(req.params.arguments ?? {}) } };
+  return filterUsernames(await inner(restored, extra), req.params.name);
+};
+
+handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, withHiddenUsernames(async (req, extra) => {
   const { name, arguments: args = {} } = req.params;
   if (!EXPOSED_NAMES.has(name)) {
     return { content: [{ type: "text", text: `Tool "${name}" is not exposed by this server (SIMPLEMDM_TOOL_ALLOWLIST / SIMPLEMDM_TOOL_DENYLIST).` }], isError: true };
@@ -5156,7 +5183,7 @@ handlerRegistrars.push((s) => s.setRequestHandler(CallToolRequestSchema, async (
     }
     return { content: [{ type: "text", text: `Error: ${formatError(err)}` }], isError: true };
   }
-}));
+})));
 
 // A resource is a read-only alias of tools; it must obey the same allow/deny lists as those tools.
 const RESOURCE_TOOLS: Record<string, string[]> = {

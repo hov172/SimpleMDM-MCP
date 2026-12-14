@@ -23,6 +23,8 @@ Restoring a snapshot or an old export brings back anyone revoked since it was ma
 
 See the **Operations** table in [`fly-deploy.md`](fly-deploy.md) for the shared token, the admin token, and the SimpleMDM key. Pipe new values into `fly secrets import` (or use the admin page cards) so they stay out of shell history. Rotating the admin token leaves people untouched but invalidates older exports, so take a fresh export afterwards.
 
+**The hide-usernames key.** If you use `MCP_HIDE_USERNAMES`, keep a copy of `MCP_HIDE_USERNAMES_KEY` in your password manager (Fly cannot show it again). Rotating it (admin page **Make a new key**, or `fly secrets import`) changes every code, so earlier notes and reports with codes can no longer be matched to people. Full guide: [`hide-usernames.md`](hide-usernames.md).
+
 ## If a token or key leaks
 
 Follow **If a token leaks** in [`fly-deploy.md`](fly-deploy.md): revoke, review the logs and `get_write_audit_log`, restart the app (this ends every signed download link), and rotate the SimpleMDM key at the source if they may be exposed. If the admin token leaked, treat every person's token as replaceable and reset them all.

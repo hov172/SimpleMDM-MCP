@@ -60,6 +60,8 @@ switch the connector on. Then ask:
 
 ![The connector toggle in a chat](images/desktop-06-toggle.png)
 
+If answers show codes like `user-7f3a09bc` where you expect names, the server owner turned on hiding usernames. That is intended: the same person always has the same code, and the report files you download keep the real names. See [Hiding usernames from the AI](hide-usernames.md).
+
 ## If it does not connect
 
 | What you see | Cause | Fix |

@@ -151,6 +151,10 @@ Docker example includes the mount).
 - **The 9 gated workflow prompts** walk the client through this machinery in a
   fixed order — see [`workflow-prompts.md`](workflow-prompts.md).
 
+## Renaming devices
+
+`update_device` (a medium-tier write) sets two different names: `name` is the label in SimpleMDM only, while `device_name` is pushed to the device itself and renames the Mac. Send only `name` for a first step. It runs without a confirm token once writes are on, so your approval is the only gate; build the `PATCH /devices/<id>` request first and check the ids. See [Device names that contain a person's name](hide-usernames.md#device-names-that-contain-a-persons-name).
+
 ## See also
 
 - [`tools.md`](tools.md) — the Write-safety gate summary + full tool catalog

@@ -226,6 +226,10 @@ returns a summary and the start of the report in the chat. To get the whole file
 
 If a link says it is invalid or expired, ask the assistant to list the files again for fresh links.
 
+## If you see `user-…` instead of names
+
+If the server owner turned on hiding usernames, people's names reach the assistant as codes such as `user-7f3a09bc`. The same person always has the same code, so the assistant can still count and compare ("`user-7f3a09bc` has three Macs"), and a code you type back is turned into the real name before a tool runs. Reports you download from the server keep the real names. To turn codes in text the assistant wrote back into names, ask the owner, or use `scripts/reveal-usernames.mjs` (see [`hide-usernames.md`](hide-usernames.md)).
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

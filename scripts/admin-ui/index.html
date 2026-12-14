@@ -164,6 +164,23 @@
       </form>
     </section>
 
+    <section class="card" aria-labelledby="hide-h">
+      <div class="card-head">
+        <h3 id="hide-h">Hide usernames from Claude</h3>
+        <span id="hide-status" class="chip"></span>
+      </div>
+      <p class="hint">When on, the server replaces people's names with codes like <span class="mono">user-7f3a09bc</span> before Claude sees anything. Reports on the server keep the real names. Turning it on or changing the key restarts the app.</p>
+      <div class="actions">
+        <button id="hide-toggle" type="button" class="btn btn-primary"></button>
+        <button id="hide-new-key" type="button" class="btn btn-danger-ghost">Make a new key</button>
+      </div>
+      <div id="hide-key-reveal" hidden>
+        <p class="hint"><strong>Copy this key now.</strong> It is shown once and cannot be read again. Keep it in a password manager; you need it to match a code back to a person.</p>
+        <dl class="kv"><dt>Key</dt><dd id="hide-key-value" class="mono secret"></dd></dl>
+        <div class="actions"><button id="hide-key-copy" type="button" class="btn">Copy key</button></div>
+      </div>
+    </section>
+
     <section class="card" aria-labelledby="storage-h">
       <div class="card-head">
         <h3 id="storage-h">Report storage</h3>

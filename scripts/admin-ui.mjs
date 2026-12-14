@@ -56,6 +56,9 @@ const ALLOW_VAR = "SIMPLEMDM_TOOL_ALLOWLIST";
 const DENY_VAR = "SIMPLEMDM_TOOL_DENYLIST";
 const RATE_VAR = "MCP_HTTP_RATE_LIMIT";
 const AUTH_FAIL_VAR = "MCP_HTTP_AUTH_FAIL_LIMIT";
+const HIDE_VAR = "MCP_HIDE_USERNAMES";
+const HIDE_KEY_VAR = "MCP_HIDE_USERNAMES_KEY";
+const HIDE_KEY_BYTES = 32;
 const DEFAULT_RATE = 120;
 const DEFAULT_AUTH_FAIL = 10;
 const MAX_LIMIT = 10_000;
@@ -763,6 +766,43 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       return { status: 200, body: await currentLimits() };
     });
 
+  // Hide usernames from the AI: a switch and a key, both Fly secrets. Only which secrets exist is ever read back.
+  // The key is generated here, sent to Fly over stdin, and returned once for the person to copy; it is never
+  // stored, logged, or readable again. Changing it changes every code the server has handed out.
+  const hideStatus = async () => {
+    const listed = await runFly(flyBin, ["secrets", "list", "-a", app]);
+    if (!listed.ok) return undefined;
+    const names = new Set(listed.out.replace(ANSI_CODES, "").split("\n").map(line => line.trim().split(/\s+/)[0]));
+    return { enabled: names.has(HIDE_VAR), keySet: names.has(HIDE_KEY_VAR) };
+  };
+
+  const hideFailed = { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
+
+  const saveHide = body =>
+    serialized(async () => {
+      if (typeof body.enabled !== "boolean") return { status: 400, body: { error: "Say whether to turn it on or off." } };
+      if (!body.enabled) {
+        if (!(await runFly(flyBin, ["secrets", "unset", "-a", app, HIDE_VAR])).ok) return hideFailed;
+        audit("turned off hiding usernames");
+        return { status: 200, body: { enabled: false, keySet: (await hideStatus())?.keySet ?? false } };
+      }
+      const current = await hideStatus();
+      if (!current) return { status: 502, body: { error: "Could not check Fly, so nothing was changed. Try again." } };
+      const newKey = current.keySet ? undefined : randomBytes(HIDE_KEY_BYTES).toString("hex");
+      const lines = `${HIDE_VAR}="1"\n${newKey ? `${HIDE_KEY_VAR}="${newKey}"\n` : ""}`;
+      if (!(await runFly(flyBin, ["secrets", "import", "-a", app], lines)).ok) return hideFailed;
+      audit(newKey ? "turned on hiding usernames and made its key" : "turned on hiding usernames");
+      return { status: 200, body: { enabled: true, keySet: true, ...(newKey ? { newKey } : {}) } };
+    });
+
+  const newHideKey = () =>
+    serialized(async () => {
+      const newKey = randomBytes(HIDE_KEY_BYTES).toString("hex");
+      if (!(await runFly(flyBin, ["secrets", "import", "-a", app], `${HIDE_KEY_VAR}="${newKey}"\n`)).ok) return hideFailed;
+      audit("made a new key for hiding usernames");
+      return { status: 200, body: { ...(await hideStatus() ?? { enabled: false, keySet: true }), keySet: true, newKey } };
+    });
+
   // Write-only: the key is checked, sent to Fly over stdin, and forgotten. It is never stored,
   // logged, echoed, or readable through any endpoint.
   // Without a Fly app the server keeps the key itself (encrypted, write-only), applied at its next restart.
@@ -833,7 +873,7 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
 
   // Without a Fly app (a server reached by URL, such as a Docker container) only the people list can be managed:
   // everything else here runs the fly command.
-  const FLY_ONLY = /^\/api\/(storage|retention|limits|tools|logs|users-file)(\/|$)/;
+  const FLY_ONLY = /^\/api\/(storage|retention|limits|hide-usernames|tools|logs|users-file)(\/|$)/;
   async function api(req, url) {
     const path = url.pathname;
     // A server reached by URL: show what it is running. Read-only; nothing here is a secret (the server reports no keys).
@@ -907,6 +947,14 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       if (req.method === "PUT") return saveLimits(await readBody(req));
       if (req.method === "DELETE") return resetLimits();
     }
+    if (path === "/api/hide-usernames") {
+      if (req.method === "GET") {
+        const status = await hideStatus();
+        return status ? { status: 200, body: status } : { status: 502, body: { error: "Could not read Fly's secrets. Try again." } };
+      }
+      if (req.method === "PUT") return saveHide(await readBody(req));
+    }
+    if (path === "/api/hide-usernames/key" && req.method === "POST") return newHideKey();
     if (path === "/api/tools") {
       if (req.method === "GET") return { status: 200, body: await currentTools() };
       if (req.method === "PUT") return saveTools(await readBody(req));

@@ -154,3 +154,10 @@ test("buildInventoryCliArgs search/sort/serial/all/confirm_all/allow_partial/raw
   assert.ok(r.includes("--raw"), "must include --raw");
   assert.ok(r.includes("--report-only"), "must include --report-only");
 });
+
+test("buildInventoryCliArgs no_users adds --no-users, and only when true", () => {
+  assert.ok(buildInventoryCliArgs({ no_users: true }).includes("--no-users"));
+  assert.ok(!buildInventoryCliArgs({}).includes("--no-users"));
+  assert.ok(!buildInventoryCliArgs({ no_users: false }).includes("--no-users"));
+  assert.ok(!buildInventoryCliArgs({ no_users: "true" }).includes("--no-users"), "only a real true counts");
+});

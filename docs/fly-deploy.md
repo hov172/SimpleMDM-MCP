@@ -431,6 +431,8 @@ banner and refuses to create or revoke anyone (otherwise the update would replac
 set with just the new person). The guard does not catch a list that is non-empty but out of date, so
 copy the file again after changes made elsewhere.
 
+**Hide usernames.** The **Hide usernames from Claude** card turns `MCP_HIDE_USERNAMES` on or off and makes the key. **Turn on** sets the secret (and makes a random key if none exists, shown once with a **Copy key** button); **Turn off** removes the switch and keeps the key; **Make a new key** replaces the key and changes every code, so it asks first. The key is generated on your computer, sent to Fly over stdin, and never stored, logged or readable again, so copy it into a password manager. The app restarts. By hand: `fly secrets import -a <app>` with `MCP_HIDE_USERNAMES=1` and `MCP_HIDE_USERNAMES_KEY="..."`. Details and the reveal script: [`hide-usernames.md`](hide-usernames.md).
+
 **Tool access.** The page pre-fills the allow and deny lists from `fly.toml`. Saving stores your
 lists in `reports/fly-tool-lists.json` (gitignored) and applies them to Fly as the secrets
 `SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST`. Fly documents that secrets override
@@ -506,6 +508,8 @@ block of `fly.toml` and take effect on the next `fly deploy`.
 | `MCP_CREDENTIAL_STORE` | container env | `1` lets the admin page (by server address) save the SimpleMDM key on the server, encrypted. Off by default. For Docker and other non-Fly servers. |
 | `MCP_CREDENTIALS_FILE` | container env | Where that encrypted file lives. Default `reports/.credentials.enc`. |
 | `MCP_ACCOUNTS_FILE` | secret or `fly.toml` | Where the server keeps its people list. Default `reports/.accounts.json` on the volume. |
+| `MCP_HIDE_USERNAMES` | secret | `1` hides usernames from the AI (codes like `user-7f3a09bc` instead of names). Editable on the admin page. See [`hide-usernames.md`](hide-usernames.md). |
+| `MCP_HIDE_USERNAMES_KEY` | secret | The key the codes are built from. Set a fixed long random value so codes survive restarts. Write-only on the admin page: shown once when made. |
 | `MCP_HTTP_RATE_LIMIT` | secret or `fly.toml` | Requests per minute per token, default 120, `0` = off. Over the limit gets `429` with `Retry-After`. Editable on the admin page. |
 | `MCP_HTTP_AUTH_FAIL_LIMIT` | secret or `fly.toml` | Wrong bearer attempts per minute per source address before more wrong attempts get `429`, default 10, `0` = off. A global budget of 10 times that also applies, because Fly does not document whether a client can forge `Fly-Client-IP`. A correct token is never throttled by failures. |
 | `MCP_HTTP_ALLOW_WRITES` | secret or `fly.toml` | Leave unset. Remote callers are read-only by default: write tools are hidden and refused. Set `true` only if you deliberately want bearer-token holders to reach the write tools (they still need `SIMPLEMDM_ALLOW_WRITES=true` and a write-capable SimpleMDM key). |
@@ -599,6 +603,8 @@ Then ask: "How many devices are enrolled in SimpleMDM?"
 | Rotate the shared bearer token | `umask 077; openssl rand -hex 32 > new-token.txt; printf 'MCP_HTTP_TOKEN="%s"\n' "$(cat new-token.txt)" | fly secrets import -a <your-app>`. Windows: generate `$TOKEN` as in step 6 and pipe `MCP_HTTP_TOKEN="$TOKEN"` into `fly secrets import`. Give everyone the new token, move it into a password manager, then delete `new-token.txt`. People with their own accounts are not affected. |
 | Rotate the admin token | Generate a new value as in "Server-side accounts", import it as `MCP_ADMIN_TOKEN`, update `reports/fly-<app>-admin-token.txt` and sign in to the admin page with it. People keep working; take a fresh export, because older ones no longer import. |
 | Rotate the SimpleMDM key | The admin page's key card (write-only), or `read -rs K; printf 'SIMPLEMDM_API_KEY="%s"\n' "$K" | fly secrets import -a <your-app>; unset K` |
+| Hide usernames from the AI | `printf 'MCP_HIDE_USERNAMES=1\nMCP_HIDE_USERNAMES_KEY="%s"\n' "$(cat hide-key.txt)" \| fly secrets import -a <your-app>`, or the admin page's **Hide usernames from Claude** card. Turn off with `fly secrets unset -a <your-app> MCP_HIDE_USERNAMES`. See [`hide-usernames.md`](hide-usernames.md). |
+| Turn hidden-username codes back into names | On your own computer: `MCP_HIDE_USERNAMES_KEY=<key> node scripts/reveal-usernames.mjs --in notes.txt` (never through Claude) |
 | List secrets (names only) | `fly secrets list -a <your-app>` |
 | Take it offline | `fly scale count 0 -a <your-app>` |
 | Delete everything | `fly apps destroy <your-app>` |

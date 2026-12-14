@@ -347,6 +347,16 @@
       : "No concurrency limit is set in fly.toml.";
   }
 
+  let hideKeyValue = "";
+  function renderHide(state) {
+    $("hide-status").textContent = state.enabled ? "On" : state.keySet ? "Off (a key is saved)" : "Off";
+    $("hide-toggle").textContent = state.enabled ? "Turn off" : "Turn on";
+    $("hide-new-key").hidden = !state.keySet;
+    hideKeyValue = state.newKey ?? "";
+    $("hide-key-value").textContent = hideKeyValue;
+    $("hide-key-reveal").hidden = !hideKeyValue;
+  }
+
   const MB = 1024 * 1024;
   function formatBytes(n) {
     if (n >= 1024 * MB) return `${(n / (1024 * MB)).toFixed(1)} GB`;
@@ -621,6 +631,22 @@
       toast("Automatic deletion is off.");
     }),
   );
+  $("hide-toggle").addEventListener("click", () =>
+    guarded(async () => {
+      const turningOn = $("hide-toggle").textContent === "Turn on";
+      if (!(await askConfirm(turningOn ? "Hide usernames?" : "Show usernames again?", turningOn ? "Claude will see codes instead of names. The app restarts." : "Claude will see real names again. The app restarts.", turningOn ? "Turn on" : "Turn off"))) return;
+      renderHide(await working("Saving and applying to Fly…", () => api("PUT", "/api/hide-usernames", { enabled: turningOn })));
+      toast(turningOn ? "Hiding usernames is on. The app is restarting." : "Hiding usernames is off. The app is restarting.");
+    }),
+  );
+  $("hide-new-key").addEventListener("click", () =>
+    guarded(async () => {
+      if (!(await askConfirm("Make a new key?", "Every code changes, so codes in earlier notes or reports no longer match a person. The app restarts.", "Make a new key"))) return;
+      renderHide(await working("Saving and applying to Fly…", () => api("POST", "/api/hide-usernames/key", {})));
+      toast("New key made. Copy it now; it is not shown again.");
+    }),
+  );
+  $("hide-key-copy").addEventListener("click", () => copy(hideKeyValue, "Key"));
   $("limits-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
@@ -665,7 +691,7 @@
       $("app-name").textContent = status.app;
       if (status.fly === false) {
         // Connected by URL, not to a Fly app: only people can be managed here.
-        for (const id of ["tools-h", "limits-h", "storage-h", "retention-h", "logs-h"]) $(id).closest("section").hidden = true;
+        for (const id of ["tools-h", "limits-h", "hide-h", "storage-h", "retention-h", "logs-h"]) $(id).closest("section").hidden = true;
         $("app-name").title = "Server";
       }
       serverAccounts = Boolean(status.serverAccounts);
@@ -697,6 +723,7 @@
       }
       renderTools(await api("GET", "/api/tools"));
       renderLimits(await api("GET", "/api/limits"));
+      renderHide(await api("GET", "/api/hide-usernames"));
       renderRetention(await api("GET", "/api/retention"));
       setStatus("ok", "Connected");
       await refreshLogs();

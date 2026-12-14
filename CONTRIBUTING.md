@@ -26,6 +26,7 @@ npm run dev      # runs src/index.ts via tsx (no build step)
 ## Making changes
 
 - Keep PRs focused. One logical change per PR makes review easy.
+- A tool that returns people's names must use a field name that `HIDDEN_KEYS` in `src/safety/hideUsernames.ts` already covers (`username`, `full_name`, `email`, `owner`, `user`, ...), or add the new field name there with a test in `test/hideUsernames.test.mjs`. Otherwise `MCP_HIDE_USERNAMES` cannot hide it. See `docs/hide-usernames.md`.
 - Cut a release with the `version-bump` skill (`.claude/skills/version-bump`): bump, changelog, `npm run test`,
   `chore: release X.Y.Z`, annotated tag, GitHub release.
 - If you add a new MCP tool, update:

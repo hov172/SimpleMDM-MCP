@@ -1903,3 +1903,92 @@ test("a custom MCP_ACCOUNTS_FILE name is private too", async () => {
     assert.equal(isPrivateFileName("report.md"), false);
   } finally { delete process.env.MCP_ACCOUNTS_FILE; }
 });
+
+// ── Hide usernames: the switch and its key (both are Fly secrets; the key is write-only) ───────────
+const HIDE_ON = "MCP_HIDE_USERNAMES abcd1234 now\nMCP_HIDE_USERNAMES_KEY ef567890 now";
+
+test("hide usernames: status reads only which secrets exist", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: false });
+    process.env.FAKE_SECRETS_LIST = HIDE_ON;
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: true, keySet: true });
+    process.env.FAKE_SECRETS_LIST = "MCP_HIDE_USERNAMES_KEY ef567890 now";
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: true });
+  } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: turning on without a key makes one, shows it once, and never logs or re-reads it", async () => {
+  const lines = [];
+  const { admin, call, sb } = await start({ log: m => lines.push(m) });
+  try {
+    const on = await call("PUT", "/api/hide-usernames", { body: { enabled: true } });
+    assert.equal(on.status, 200);
+    const { newKey, enabled, keySet } = on.json();
+    assert.match(newKey, /^[0-9a-f]{64}$/);
+    assert.equal(enabled, true);
+    assert.equal(keySet, true);
+    assert.match(sb.secrets(), /MCP_HIDE_USERNAMES="1"/);
+    assert.ok(sb.secrets().includes(`MCP_HIDE_USERNAMES_KEY="${newKey}"`));
+    assert.ok(!lines.join("\n").includes(newKey), "the key is never logged");
+    assert.ok(!sb.calls().includes(newKey), "the key goes over stdin, not the command line");
+    process.env.FAKE_SECRETS_LIST = HIDE_ON;
+    assert.ok(!(await call("GET", "/api/hide-usernames")).text.includes(newKey), "the key is never readable again");
+  } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: turning on with a key already set leaves the key alone", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_SECRETS_LIST = "MCP_HIDE_USERNAMES_KEY ef567890 now";
+    const on = await call("PUT", "/api/hide-usernames", { body: { enabled: true } });
+    assert.equal(on.status, 200);
+    assert.equal(on.json().newKey, undefined);
+    assert.match(sb.secrets(), /MCP_HIDE_USERNAMES="1"/);
+    assert.doesNotMatch(sb.secrets(), /MCP_HIDE_USERNAMES_KEY/);
+  } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: turning off removes the switch but keeps the key", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    process.env.FAKE_SECRETS_LIST = HIDE_ON;
+    const off = await call("PUT", "/api/hide-usernames", { body: { enabled: false } });
+    assert.equal(off.status, 200);
+    assert.match(sb.calls(), /secrets unset -a test-app MCP_HIDE_USERNAMES$/m);
+    assert.doesNotMatch(sb.calls(), /secrets unset .*MCP_HIDE_USERNAMES_KEY/);
+  } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: a new key is shown once and differs each time", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    const a = (await call("POST", "/api/hide-usernames/key", { body: {} })).json().newKey;
+    const b = (await call("POST", "/api/hide-usernames/key", { body: {} })).json().newKey;
+    assert.match(a, /^[0-9a-f]{64}$/);
+    assert.notEqual(a, b);
+    assert.ok(sb.secrets().includes(`MCP_HIDE_USERNAMES_KEY="${a}"`) && sb.secrets().includes(`MCP_HIDE_USERNAMES_KEY="${b}"`));
+  } finally { await admin.close(); }
+});
+
+test("hide usernames: bad input is refused and a Fly failure returns no key", async () => {
+  const { admin, call } = await start();
+  try {
+    for (const bad of [{}, { enabled: "yes" }, { enabled: 1 }]) {
+      assert.equal((await call("PUT", "/api/hide-usernames", { body: bad })).status, 400, JSON.stringify(bad));
+    }
+    process.env.FAKE_FAIL = "1";
+    const failed = await call("PUT", "/api/hide-usernames", { body: { enabled: true } });
+    assert.equal(failed.status, 502);
+    assert.equal(failed.json().newKey, undefined);
+    assert.equal((await call("POST", "/api/hide-usernames/key", { body: {} })).status, 502);
+  } finally { delete process.env.FAKE_FAIL; await admin.close(); }
+});
+
+test("hide usernames: the page has its section and hides it when connected by URL", () => {
+  const html = readFileSync(resolve("scripts/admin-ui/index.html"), "utf8");
+  const js = readFileSync(resolve("scripts/admin-ui/app.js"), "utf8");
+  for (const id of ["hide-h", "hide-toggle", "hide-new-key", "hide-key-reveal", "hide-key-copy"]) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(js, /"limits-h", "hide-h"/);
+  assert.ok(js.includes('"/api/hide-usernames"') && js.includes('"/api/hide-usernames/key"'));
+});

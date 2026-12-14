@@ -51,8 +51,12 @@ COPY --from=build --chown=node:node /app/data ./data
 # numbers), plus base fonts. Bundling the host-side audit scripts too.
 RUN apk add --no-cache pandoc-cli weasyprint font-dejavu fontconfig su-exec
 # Only what the server runs: the shared libs and the two helper scripts. Setup and admin scripts stay out of the image.
+# scripts/reveal-usernames.mjs is the exception: it turns hidden-username codes back into names and runs on demand,
+#   docker run --rm -e MCP_HIDE_USERNAMES_KEY -v "$PWD/reports:/app/reports" -v "$PWD:/work" simplemdm-mcp \
+#     node scripts/reveal-usernames.mjs --in /work/notes.txt
+# so Docker users need no Node install. It finds ../dist and ./reports (the mounted folder) from here.
 COPY --chown=node:node scripts/lib ./scripts/lib
-COPY --chown=node:node scripts/csv-to-xlsx.py scripts/bundle-zip.py ./scripts/
+COPY --chown=node:node scripts/csv-to-xlsx.py scripts/bundle-zip.py scripts/reveal-usernames.mjs ./scripts/
 
 # The report tools (run_fleet_audit / run_device_logs_audit / run_inventory_report)
 # write under /app/reports; /app itself is root-owned, so pre-create it for the
