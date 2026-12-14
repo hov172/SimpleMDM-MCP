@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-14
+
+- **Hide usernames from the AI:** `MCP_HIDE_USERNAMES=1` turns user fields in every tool result into stable codes (`user-7f3a09bc`), replaces any name the server has learned everywhere else in the text, and turns codes in your later requests back into the real name. `MCP_HIDE_USERNAMES_KEY` keeps the codes the same across restarts. Report files on disk keep the real names; non-text files are refused by `read_report_file` while it is on. Guide: `docs/hide-usernames.md`.
+- **Reveal script:** `scripts/reveal-usernames.mjs` turns codes in a text file back into names on your own computer and prints only a count. The Docker image includes it, so no Node install is needed; the setup and admin scripts stay out of the image.
+- **Admin page:** a **Hide usernames from Claude** card (Fly) turns it on or off and makes the key, shown once and never readable again.
+- **`no_users` option** on `run_inventory_report`: skips the per-device user accounts, so no usernames are fetched and `users.csv` is not written.
+
 ## [0.41.7] - 2026-12-13
 
 - A `Retry-After` longer than 30 seconds is returned at once instead of being cut short and retried early.

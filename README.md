@@ -23,6 +23,8 @@ SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://
 
 ## What's new
 
+- **0.42.0.** Hide usernames from the AI (`MCP_HIDE_USERNAMES`), a reveal script that turns the codes back into names on your own computer, an admin page card to turn it on, and `no_users` on the inventory report. See [Hiding usernames from the AI](docs/hide-usernames.md).
+
 - **0.41.7.** A long `Retry-After` is returned at once instead of being retried early.
 
 - **0.41.6.** The admin page protects the write audit folder, and a custom accounts file name stays private.
@@ -71,6 +73,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - [Environment variables](#environment-variables)
 - [Claude Code permissions (settings.json)](#claude-code-permissions-settingsjson)
 - [Security](#security)
+  - [Hiding usernames from the AI](docs/hide-usernames.md)
 - [Rate limits and error behavior](#rate-limits-and-error-behavior)
 - [Troubleshooting](#troubleshooting)
 - [Changelog](#changelog)
@@ -724,6 +727,8 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_CREDENTIAL_STORE` | HTTP mode, optional | *(unset)* | Set to `1` to let the admin page, started with `MCP_SERVER_URL`, save the SimpleMDM key on the server (needs `MCP_ADMIN_TOKEN`). Off by default, so there is one credential source per deployment; Fly uses its secrets and never this. |
 | `MCP_CREDENTIALS_FILE` | HTTP mode, optional | `reports/.credentials.enc` | Where the admin page, started with `MCP_SERVER_URL`, saves the SimpleMDM key (encrypted with a key from `MCP_ADMIN_TOKEN`; applied at the next restart). |
 | `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
+| `MCP_HIDE_USERNAMES` | No | unset | `1` hides usernames from the AI: user fields become codes like `user-7f3a09bc` and learned names are replaced everywhere in results. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
+| `MCP_HIDE_USERNAMES_KEY` | No | random per start | Key the codes are built from. Set a fixed long random value to keep codes the same across restarts. Keep it as private as the admin token. |
 | `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts`, `/admin/settings` and (only with `MCP_CREDENTIAL_STORE=1`) `/admin/credentials`, and makes the admin page keep the people list on the server. Guard it like the admin page. |
 | `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). If it sits inside `reports/`, the report tools hide it under whatever name you give it. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
@@ -781,6 +786,21 @@ live in [`docs/claude-code-permissions.md`](docs/claude-code-permissions.md), wi
 **Your API key stays on your machine.** It is stored in `claude_desktop_config.json` and used only by the MCP server process running locally. It is never sent to Anthropic. In remote (Fly) mode the SimpleMDM key is a Fly secret, shared by every token holder; see [`SECURITY.md`](SECURITY.md) "Running it remotely".
 
 **Fleet data goes through Anthropic.** The questions you ask and the tool results Claude receives — including device names, serial numbers, OS versions, and group names — are processed by Anthropic's servers as part of the conversation. Review [Anthropic's privacy policy](https://www.anthropic.com/privacy) for your compliance requirements. Teams and Enterprise plans have additional data privacy agreements.
+
+**Hiding usernames from Claude.** Set `MCP_HIDE_USERNAMES=1` and the server replaces people's names with stable codes before any result reaches Claude. Full guide with setup for Fly, Docker and Claude Desktop, the admin page card, and troubleshooting: [`docs/hide-usernames.md`](docs/hide-usernames.md). In short:
+
+```bash
+# Fly: make a key into an owner-only file, then set both secrets from it
+umask 077; openssl rand -hex 32 > reports/fly-<app>-hide-key.txt
+printf 'MCP_HIDE_USERNAMES=1\nMCP_HIDE_USERNAMES_KEY="%s"\n' "$(cat reports/fly-<app>-hide-key.txt)" | fly secrets import -a <app>
+```
+
+```text
+Server fetched:   {"username": "jsmith", "full_name": "Jane Smith"}      Jane Smith's MacBook, login by jsmith
+Claude receives:  {"username": "user-7f3a09bc", "full_name": "user-c41e5d02"}   user-c41e5d02's MacBook, login by user-7f3a09bc
+```
+
+Codes in your later requests turn back into the real name, so lookups and writes still work. Report files on disk keep the real names; non-text report files are refused while it is on. To turn codes in a text file back into names, run `MCP_HIDE_USERNAMES_KEY=<key> node scripts/reveal-usernames.mjs --in claude-report.md` yourself, on your own computer (not through Claude): it writes a new owner-only file and prints only a count. Limits: a name is hidden outside user fields only after it has appeared in one, and anything you type into the chat has already gone to Anthropic. On Fly, the admin page's **Hide usernames from Claude** card turns it on and makes the key.
 
 **The config file is plaintext.** `claude_desktop_config.json` stores the API key in cleartext on disk. Treat it like a password file. Do not use a full-permission API key on a shared machine.
 
