@@ -2,6 +2,7 @@
 
 | Doc | What it covers |
 |-----|----------------|
+| [`tool-names.md`](tool-names.md) | Every tool name (205) and what each can do, for the allow and deny lists |
 | [`tools.md`](tools.md) | All 205 static-registry tools in per-domain tables, read/write/destructive markers, annotations, the write-safety gate, MCP resources, and prompts |
 | [`write-safety.md`](write-safety.md) | Write-safety deep dive — risk tiers, `dry_run`, single-use confirm tokens, the JSONL audit log, env vars, Docker persistence |
 | [`workflow-prompts.md`](workflow-prompts.md) | The 14 MCP prompts — the gated 7-step write protocol and all nine playbooks (offboarding, lost device, emergency patching, semester refresh, …) |

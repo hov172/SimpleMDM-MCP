@@ -325,6 +325,78 @@ All tools below modify fleet state. The API permission column tells you what the
 |------|---------------|
 | `update_account` | Account: write |
 
+## Choosing which tools to expose
+
+By default every tool is offered. Two settings trim the list. Both take comma-separated tool names, and `*` stands for any run of
+characters. Every tool name is in [`tool-names.md`](tool-names.md).
+
+| Setting | Effect |
+|---|---|
+| `SIMPLEMDM_TOOL_ALLOWLIST` | Only these tools are offered. Empty or unset means all tools. |
+| `SIMPLEMDM_TOOL_DENYLIST` | These tools are hidden. If a tool is in both lists, **the deny list wins**. |
+
+How it behaves:
+
+- A hidden tool is left out of the tool list, and a call to it is refused with "not exposed by this server".
+- The lists apply to everyone who connects to the server. Giving different people different tools needs a separate server.
+- Names are case-sensitive, and spaces around commas are ignored. `*` is the only wildcard: no regular expressions.
+- A pattern that matches no tool is accepted, not rejected. The server only logs it at startup, so a typo hides every tool you
+  meant to allow. Check the log after you change a list. An allow list made only of commas or spaces counts as empty, so every
+  tool is exposed, and the server says so.
+- The lists are read when the server starts. Restart it (for Docker, `docker restart <name>`) after a change.
+- Turning writes off does not shorten the tool list in a local (stdio) session: write tools are still listed, and a call is refused.
+  Over HTTP they are left out unless `MCP_HTTP_ALLOW_WRITES=true`. To remove them from the list, use one of these settings.
+- For the admin page's tool lists card, see [`fly-deploy.md`](fly-deploy.md).
+
+### Check that it worked
+
+- **Startup log:** when a list hides anything, the server prints `[tool-allowlist] exposing N of 205 tools`, and, if any pattern
+  matched nothing, `patterns matching nothing: ...`.
+- **Admin page:** Server settings shows how many tools are exposed out of the total, and the current allow and deny lists.
+
+### Examples
+
+Set these in `.env`, in your client's `env` block, as `-e` flags for Docker, or in `fly.toml`.
+
+```
+# Hide the 16 MunkiReport tools: 189 of 205 remain
+SIMPLEMDM_TOOL_DENYLIST=*munkireport*
+```
+
+```
+# Only the get_ and list_ tools, which never write: 91 tools
+SIMPLEMDM_TOOL_ALLOWLIST=get_*,list_*
+```
+
+```
+# Hide the 13 build_ tools that make profile and declaration payloads: 192 of 205 remain
+SIMPLEMDM_TOOL_DENYLIST=build_*
+```
+
+### Starter sets
+
+Read-only sets for common jobs. They are starting points: add or remove names to suit your setup.
+
+Fleet overview (7 tools):
+
+```
+SIMPLEMDM_TOOL_ALLOWLIST=get_fleet_summary,list_devices,get_device,get_stale_devices,get_security_posture,get_compliance_violators,get_recently_enrolled
+```
+
+Apps (7 tools):
+
+```
+SIMPLEMDM_TOOL_ALLOWLIST=list_apps,get_app,get_app_coverage,get_unmanaged_apps,get_top_installed_apps,get_app_version_drift,get_device_installed_apps
+```
+
+Security and tokens (7 tools):
+
+```
+SIMPLEMDM_TOOL_ALLOWLIST=get_security_posture,get_compliance_violators,get_certificate_expiration_audit,get_dep_token_audit,get_enrollment_token_audit,get_activation_lock_status,get_lost_mode_devices
+```
+
+The examples and starter sets in this section are checked by `test/toolNamesDoc.test.mjs`.
+
 ## MCP resources (15)
 
 Read-only `simplemdm://` URIs for clients that support MCP resources — each delegates to

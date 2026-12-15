@@ -652,7 +652,7 @@ The server registers **205 tools** in its static registry: 142 SimpleMDM API too
 
 Apple schema helpers (`search_apple_device_management_schemas`, `get_apple_device_management_schema`, `validate_apple_payload`, `build_mobileconfig`, `build_custom_declaration_payload`, plus convenience builders for Wi-Fi, restrictions, SCEP/certificates, VPN, web clips, content filters, FileVault escrow, firewall, passcode, and software update settings) use `data/apple-device-management/schema-cache.json`, generated from Apple's public `apple/device-management` YAML schemas, with curated fallback data for high-value payloads. They do not call the third-party Apple Profile Builder site at runtime. See [`docs/apple-schema-helpers.md`](docs/apple-schema-helpers.md) for the search -> validate/build -> create SimpleMDM profile/declaration workflow and [`data/apple-device-management/README.md`](data/apple-device-management/README.md) for cache refresh/maintenance details.
 
-👉 **See [`docs/tools.md`](docs/tools.md) for the complete catalog** — every read and write tool, grouped by area.
+👉 **See [`docs/tools.md`](docs/tools.md) for the complete catalog** — every read and write tool, grouped by area. Every tool name is in [`docs/tool-names.md`](docs/tool-names.md); to expose only some tools, see [Choosing which tools to expose](docs/tools.md#choosing-which-tools-to-expose).
 
 ---
 

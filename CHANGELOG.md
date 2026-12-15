@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+- Docs: new "Choosing which tools to expose" section in `docs/tools.md` for `SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST` (how matching works, that the deny list wins, how to check the result, examples and three read-only starter sets), and `docs/tool-names.md` listing all 205 tools. `test/toolNamesDoc.test.mjs` checks the list and every example against the real registry.
 - Docs: screenshots of the admin page (PIN, people and connect details, SimpleMDM API key, server settings) in `docs/images/`, made from a demo server with made-up people.
 - Docs: the quick start has an optional step for hiding usernames from the AI (`MCP_HIDE_USERNAMES` and a generated key).
 
