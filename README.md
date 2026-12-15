@@ -201,7 +201,7 @@ MCP_SERVER_URL=https://mcp.example.edu node scripts/admin-ui.mjs
 MCP_SERVER_URL=http://127.0.0.1:8080 node scripts/admin-ui.mjs      # a container on this computer, or over an SSH tunnel
 ```
 
-The terminal prints a one-time link and a 6-digit PIN. Open the link, enter the PIN (three wrong tries burn the link), and manage the server from the page. Add `--no-open` to only print the link. The page listens on `127.0.0.1` only and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. To let it save the SimpleMDM key on a Docker server, start that container with `MCP_CREDENTIAL_STORE=1` too. Details: [`docs/fly-deploy.md`](docs/fly-deploy.md).
+The terminal prints a one-time link and a 6-digit PIN. Open the link, enter the PIN (three wrong tries burn the link), and manage the server from the page. Add `--no-open` to only print the link. The page listens on `127.0.0.1` only and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. The page's **Idle timeout** card (1 to 240) saves a choice in `reports/fly-admin-settings.json`, and that saved choice wins over the variable. To let it save the SimpleMDM key on a Docker server, start that container with `MCP_CREDENTIAL_STORE=1` too. Details: [`docs/fly-deploy.md`](docs/fly-deploy.md).
 Sharing with several people, or no local Docker? See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
 
 **What you will see** (a demo server with the made-up people alice, bob, carol and dave; yours will list your own people):

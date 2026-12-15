@@ -76,7 +76,7 @@ After:  "user-c41e5d02's MacBook enrolled; login by user-7f3a09bc at 9am"
 
 A longer word that merely contains a name is left alone (`jsmithson` stays). Names shorter than three characters are not learned, so ordinary words survive. An email also hides its part before the `@`, and a `DOMAIN\login` also hides the bare login.
 
-**First and last names.** A value under `first_name`, `last_name`, `given_name` or `surname` becomes a code where it stands (and turns back into the name in your later requests), but it is not searched for elsewhere. A first name such as "Will" or "May" would otherwise turn ordinary words into codes.
+**First and last names.** A value under `first_name`, `last_name`, `user_first_name`, `user_last_name`, `given_name` or `surname` becomes a code where it stands (and turns back into the name in your later requests), but it is not searched for elsewhere. A first name such as "Will" or "May" would otherwise turn ordinary words into codes.
 
 **Counting still works.** Because a code is stable, Claude can say "`user-7f3a09bc` has three devices" or "these two Macs share a user".
 
