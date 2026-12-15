@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+- Docs: screenshots of the admin page (PIN, people and connect details, SimpleMDM API key, server settings) in `docs/images/`, made from a demo server with made-up people.
+- Docs: the quick start has an optional step for hiding usernames from the AI (`MCP_HIDE_USERNAMES` and a generated key).
+
 ## [0.42.0] - 2026-12-14
 
 - **Hide usernames from the AI:** `MCP_HIDE_USERNAMES=1` turns user fields in every tool result into stable codes (`user-7f3a09bc`), replaces any name the server has learned everywhere else in the text, and turns codes in your later requests back into the real name. `MCP_HIDE_USERNAMES_KEY` keeps the codes the same across restarts. Report files on disk keep the real names; non-text files are refused by `read_report_file` while it is on. Guide: `docs/hide-usernames.md`.

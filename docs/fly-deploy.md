@@ -281,6 +281,10 @@ scripts/fly-users.sh remove alice   # revoke
 FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-open to just print the URL
 ```
 
+![The admin page, with a demo server](images/admin-02-overview.png)
+
+*Demo data: the people (alice, bob, carol, dave) are made up. See the [README](../README.md#start-the-admin-page) for more screenshots.*
+
 **Not on Fly? Use the server's address instead.** For a Docker container or any host that runs the server in HTTP mode
 with `MCP_ADMIN_TOKEN` set (and the people list on a mounted volume), start the page with the address:
 

@@ -157,6 +157,18 @@ harmless no-ops on read-only deployments.)
 
 Replace `your-api-key-here` with a key from **SimpleMDM > Settings > API Keys**. Use a read-only key unless you plan to enable writes.
 
+**Optional: hide usernames from the AI.** Turn this on if the AI should not see real usernames, full names or emails. Register the server with two extra settings; the key is generated for you:
+
+```bash
+claude mcp remove simplemdm
+claude mcp add simplemdm \
+  -e SIMPLEMDM_API_KEY=your-api-key-here \
+  -e MCP_HIDE_USERNAMES=1 -e MCP_HIDE_USERNAMES_KEY="$(openssl rand -hex 32)" \
+  -- docker run --rm -i -e SIMPLEMDM_API_KEY -e MCP_HIDE_USERNAMES -e MCP_HIDE_USERNAMES_KEY -v "$PWD/reports:/app/reports" -v "$PWD/audit_log:/app/audit_log" simplemdm-mcp
+```
+
+The key is saved in Claude's configuration next to the API key. It keeps each person on the same code (like `user-7f3a09bc`) between runs, and you need it to turn codes back into names later, so keep a copy in a password manager. Start a new Claude Code session, then ask for a few users: you should see codes, not names. See [Hiding usernames from the AI](docs/hide-usernames.md) for what is hidden, reports, and the reveal script.
+
 If you don't want Docker, see the source install under [Install](#install) below.
 
 ### Every way to set it up
@@ -187,6 +199,22 @@ MCP_SERVER_URL=http://127.0.0.1:8080 node scripts/admin-ui.mjs      # a containe
 
 The terminal prints a one-time link and a 6-digit PIN. Open the link, enter the PIN (three wrong tries burn the link), and manage the server from the page. Add `--no-open` to only print the link. The page listens on `127.0.0.1` only and exits after `ADMIN_UI_IDLE_MINUTES` (default 30) idle minutes. To let it save the SimpleMDM key on a Docker server, start that container with `MCP_CREDENTIAL_STORE=1` too. Details: [`docs/fly-deploy.md`](docs/fly-deploy.md).
 Sharing with several people, or no local Docker? See [Run it remotely on Fly.io](#run-it-remotely-on-flyio).
+
+**What you will see** (a demo server with the made-up people alice, bob, carol and dave; yours will list your own people):
+
+![The admin page asks for the 6-digit PIN printed in the terminal](docs/images/admin-01-pin.png)
+
+After the PIN, the page shows who can reach the server. Creating a person shows their token once, with ready-made connect commands:
+
+![People and Connect details on the admin page](docs/images/admin-03-people-connect.png)
+
+The SimpleMDM API key card replaces the key the server uses (encrypted, write-only), and Server settings shows what the server is running:
+
+![The SimpleMDM API key card](docs/images/admin-04-key.png)
+
+![Server settings, read only](docs/images/admin-05-server-settings.png)
+
+The whole page: [`docs/images/admin-02-overview.png`](docs/images/admin-02-overview.png).
 
 ---
 
