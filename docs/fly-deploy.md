@@ -285,6 +285,15 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 *Demo data: the people (alice, bob, carol, dave) are made up. See the [README](../README.md#start-the-admin-page) for more screenshots.*
 
+**On Fly, start the page with `FLY_APP` and `MCP_ADMIN_TOKEN` together, and leave `MCP_SERVER_URL` out.** With both set, the people list comes from the server and everything else (the tool lists, limits, storage and logs, and whether the SimpleMDM key is set) goes through `fly`.
+
+```bash
+read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN
+FLY_APP=<your-app> node scripts/admin-ui.mjs
+```
+
+`MCP_SERVER_URL` is for servers that are not on Fly. Used against a Fly app, the page can reach only the server itself, and Fly does not run the saved-credential store (`MCP_CREDENTIAL_STORE`), so the key card show "Unknown" and the Fly-only cards are hidden.
+
 **Not on Fly? Use the server's address instead.** For a Docker container or any host that runs the server in HTTP mode
 with `MCP_ADMIN_TOKEN` set (and the people list on a mounted volume), start the page with the address:
 
