@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.43.0] - 2026-12-15
 
 - **Admin page:** an **Idle timeout** card sets how long the page waits before it closes itself (1 to 240 minutes). The choice is saved in `reports/fly-admin-settings.json` and kept for the next launch; a saved choice wins over `ADMIN_UI_IDLE_MINUTES`, which wins over the 30-minute default. Settings are now written by merging, so saving one choice (such as the people list file) no longer erases another, and the file is set owner-only even when it already exists.
 - **Admin page (Windows):** the browser opens with `rundll32 url.dll,FileProtocolHandler` instead of `explorer`, which could flash a File Explorer window first.
