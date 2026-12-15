@@ -15,7 +15,7 @@
         "/absolute/path/to/SimpleMDM-MCP/audit_log:/app/audit_log",
         "-e",
         "SIMPLEMDM_ALLOW_WRITES=false",
-        "simplemdm-mcp:0.43.0"
+        "simplemdm-mcp:0.43.1"
       ]
     }
   }

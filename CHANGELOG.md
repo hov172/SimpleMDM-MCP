@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [0.43.1] - 2026-12-15
+
+- Docs only: `docs/fly-deploy.md` now says to start the admin page with `FLY_APP` and `MCP_ADMIN_TOKEN` together on Fly, and why `MCP_SERVER_URL` leaves the key and login cards on "Unknown" there.
+
 ## [0.43.0] - 2026-12-15
 
 - **Admin page:** an **Idle timeout** card sets how long the page waits before it closes itself (1 to 240 minutes). The choice is saved in `reports/fly-admin-settings.json` and kept for the next launch; a saved choice wins over `ADMIN_UI_IDLE_MINUTES`, which wins over the 30-minute default. Settings are now written by merging, so saving one choice (such as the people list file) no longer erases another, and the file is set owner-only even when it already exists.

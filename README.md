@@ -23,6 +23,8 @@ SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://
 
 ## What's new
 
+- **0.43.1.** Docs only: the Fly deploy guide now says to start the admin page with `FLY_APP` and `MCP_ADMIN_TOKEN` together on Fly, and why `MCP_SERVER_URL` shows "Unknown" there.
+
 - **0.43.0.** The admin page has an **Idle timeout** card that saves how long it waits before closing itself, and more login labels (`sAMAccountName`, `userPrincipalName` and others) are hidden, with first and last names turned into codes in place. See [Hiding usernames from the AI](docs/hide-usernames.md).
 
 - **0.42.0.** Hide usernames from the AI (`MCP_HIDE_USERNAMES`), a reveal script that turns the codes back into names on your own computer, an admin page card to turn it on, and `no_users` on the inventory report. See [Hiding usernames from the AI](docs/hide-usernames.md).
