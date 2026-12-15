@@ -53,7 +53,7 @@ To turn it off on Fly: `fly secrets unset -a <app> MCP_HIDE_USERNAMES` (or **Tur
 
 ## What changes
 
-**User fields become codes.** Any string value under one of these keys (case and `_` or `-` ignored) is replaced: `username`, `full_name`, `display_name`, `email`, `user_email`, `login`, `logged_in_user`, `last_user`, `primary_user`, `assigned_to`, `owner`. The same person always gets the same code, even with different capitals.
+**User fields become codes.** Any string value under one of these keys (case and `_` or `-` ignored) is replaced: `username`, `full_name`, `display_name`, `email`, `user_email`, `login`, `logged_in_user`, `last_user`, `primary_user`, `assigned_to`, `owner`, and the usual directory labels: `user_full_name`, `user_display_name`, `user_login`, `login_name`, `logon_name`, `account_name`, `sAMAccountName`, `userPrincipalName`, `upn`, `last_logged_on_user`, `last_logon_user`, `console_user`, `current_user`. The same person always gets the same code, even with different capitals.
 
 Before (what the server fetched):
 
@@ -74,7 +74,9 @@ Before: "Jane Smith's MacBook enrolled; login by jsmith at 9am"
 After:  "user-c41e5d02's MacBook enrolled; login by user-7f3a09bc at 9am"
 ```
 
-A longer word that merely contains a name is left alone (`jsmithson` stays). Names shorter than three characters are not learned, so ordinary words survive. An email also hides its part before the `@`.
+A longer word that merely contains a name is left alone (`jsmithson` stays). Names shorter than three characters are not learned, so ordinary words survive. An email also hides its part before the `@`, and a `DOMAIN\login` also hides the bare login.
+
+**First and last names.** A value under `first_name`, `last_name`, `given_name` or `surname` becomes a code where it stands (and turns back into the name in your later requests), but it is not searched for elsewhere. A first name such as "Will" or "May" would otherwise turn ordinary words into codes.
 
 **Counting still works.** Because a code is stable, Claude can say "`user-7f3a09bc` has three devices" or "these two Macs share a user".
 

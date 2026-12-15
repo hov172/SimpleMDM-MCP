@@ -1,0 +1,4 @@
+# Shell scripts run inside the Linux image: keep LF even on Windows checkouts (core.autocrlf=true),
+# or the container fails with "docker-entrypoint.sh: No such file or directory".
+*.sh text eol=lf
+Dockerfile text eol=lf

@@ -60,6 +60,9 @@ test("setting is read from the environment per call", () => {
   delete process.env.MCP_HIDE_USERNAMES;
 });
 
+// The filter also learns names from any users.csv under the reports folder; an empty one keeps these
+// tests off the machine's own reports.
+process.env.MCP_REPORTS_DIR = mkdtempSync(join(tmpdir(), "hide-reports-"));
 process.env.SIMPLEMDM_TEST_MODE = "true";
 process.env.SIMPLEMDM_API_KEY = "dummy-key";
 const { withHiddenUsernames } = await import("../dist/index.js");
@@ -93,4 +96,28 @@ test("wrapper leaves results alone when the setting is off", async () => {
   delete process.env.MCP_HIDE_USERNAMES;
   const r = await call("get_device_users", {}, async () => ({ content: [{ type: "text", text: '{"username":"wanderson"}' }] }));
   assert.match(asText(r), /wanderson/);
+});
+
+test("directory-attribute login columns are hidden", () => {
+  const h = createUsernameHider(KEY);
+  const out = h.redact({ rows: [{ sAMAccountName: "bdoe", "User Principal Name": "bdoe@corp.com", LastLoggedOnUser: "ADMIN\\cwong", domain: "ADMIN" }] });
+  assert.doesNotMatch(JSON.stringify(out), /bdoe|cwong/i);
+  assert.equal(out.rows[0].domain, "ADMIN", "the domain itself is not a person");
+});
+
+test("a DOMAIN\\login also hides the bare login elsewhere", () => {
+  const h = createUsernameHider(KEY);
+  h.redact({ username: "ADMIN\\jdoe" });
+  const out = h.redactText("jdoe signed in; the domain is ADMIN");
+  assert.doesNotMatch(out, /jdoe/);
+  assert.match(out, /ADMIN/);
+});
+
+test("first and last names become codes in place but ordinary words survive", () => {
+  const h = createUsernameHider(KEY);
+  const out = h.redact({ userFirstName: "Will", userLastName: "May", note: "We will meet in May" });
+  assert.match(out.userFirstName, /^user-[0-9a-f]{8}$/);
+  assert.match(out.userLastName, /^user-[0-9a-f]{8}$/);
+  assert.equal(out.note, "We will meet in May");
+  assert.deepEqual(h.restore({ a: out.userFirstName }), { a: "Will" });
 });

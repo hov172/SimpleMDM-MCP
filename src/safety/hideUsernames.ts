@@ -16,11 +16,17 @@ const CODE_PATTERN = /\buser-[0-9a-f]{8}\b/g;
 
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[_\-\s]/g, "");
 
-// Keys whose string value is a person. Compared after lowercasing and dropping "_" and "-".
+// Keys whose string value is a person. Compared after lowercasing and dropping "_", "-" and spaces.
 const HIDDEN_KEYS = new Set([
   "username", "fullname", "displayname", "email", "useremail", "login",
   "loggedinuser", "lastuser", "primaryuser", "assignedto", "owner",
+  // Login names under other labels: the usual directory attributes.
+  "userfullname", "userdisplayname", "userlogin", "loginname", "logonname", "accountname",
+  "samaccountname", "userprincipalname", "upn", "lastloggedonuser", "lastlogonuser", "consoleuser", "currentuser",
 ]);
+// Parts of a name. Their value becomes a code where it stands, but is not searched for elsewhere, so a
+// first name such as "Will" or "May" does not turn ordinary words into codes.
+const NAME_PART_KEYS = new Set(["firstname", "lastname", "givenname", "surname", "userfirstname", "userlastname"]);
 
 export const hideUsernamesEnabled = (): boolean => /^(1|true|on|yes)$/i.test(process.env.MCP_HIDE_USERNAMES ?? "");
 
@@ -66,9 +72,19 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     const code = codeFor(lower);
     known.set(lower, code);
     if (!original.has(code)) original.set(code, name);
-    // An email also hides its local part, which is usually the username.
-    const local = lower.split("@")[0];
-    if (lower.includes("@") && local.length >= MIN_NAME_LENGTH && !known.has(local)) known.set(local, code);
+    // An email also hides its local part, and a DOMAIN\login its login: both are usually the username.
+    const alias = (part: string): void => { if (part.length >= MIN_NAME_LENGTH && !known.has(part)) known.set(part, code); };
+    if (lower.includes("@")) alias(lower.split("@")[0]);
+    if (lower.includes("\\")) alias(lower.slice(lower.lastIndexOf("\\") + 1));
+  }
+
+  // A name part becomes its own code in place, and can be restored, but is not swept for elsewhere.
+  function codePart(raw: string): string {
+    const name = raw.trim();
+    if (name.length === 0) return raw;
+    const code = codeFor(name.toLowerCase());
+    if (!original.has(code)) original.set(code, name);
+    return code;
   }
 
   function sweep(text: string): string {
@@ -107,6 +123,15 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mapStrings(v, fn)]));
   };
 
+  // Like mapStrings with sweep, but a name part under its own key becomes a code in place.
+  const redactValue = (value: unknown): unknown => {
+    if (typeof value === "string") return sweep(value);
+    if (Array.isArray(value)) return value.map(redactValue);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) =>
+      [k, typeof v === "string" && NAME_PART_KEYS.has(normalizeKey(k)) ? codePart(v) : redactValue(v)]));
+  };
+
   function scan(dir: string, depth: number): void {
     if (depth > SCAN_MAX_DEPTH) return;
     let entries;
@@ -123,7 +148,7 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
 
   return {
     // Learn from user fields first so the sweep sees every name in this result, then replace everywhere.
-    redact: <T>(value: T): T => { learnKeys(value); return mapStrings(value, sweep) as T; },
+    redact: <T>(value: T): T => { learnKeys(value); return redactValue(value) as T; },
     redactText: (text) => { learnCsv(text); return sweep(text); },
     restore: <T>(value: T): T => mapStrings(value, (s) => s.replace(CODE_PATTERN, (code) => original.get(code) ?? code)) as T,
     learnFromReports(root) {

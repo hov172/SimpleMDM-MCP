@@ -21,7 +21,7 @@
 // Optional: MCP_ADMIN_TOKEN, FLY_BIN, FLY_USERS_FILE, FLY_RETENTION_FILE, FLY_TOOL_LISTS_FILE, FLY_LIMITS_FILE, FLY_ADMIN_SETTINGS_FILE, SIMPLEMDM_API_URL, ADMIN_UI_PORT (default 47300), ADMIN_UI_IDLE_MINUTES.
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -78,6 +78,9 @@ const LOG_LINES = 200;
 const ANSI_CODES = /\u001b\[[0-9;]*[A-Za-z]/g;
 const DEFAULT_PORT = 47300;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
+const MS_PER_MINUTE = 60 * 1000;
+const MIN_IDLE_MINUTES = 1;
+const MAX_IDLE_MINUTES = 240;
 const STATIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "admin-ui");
 const STATIC_FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -136,6 +139,32 @@ export function parseArgs(argv) {
   }
   if (result.usersFile === "") throw new Error("--users-file needs a path.");
   return result;
+}
+
+function readSettings(file) {
+  try {
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {}; // no settings yet, or an unreadable file: start from nothing
+  }
+}
+
+/** Merge into the settings file, so saving one choice never erases another. */
+function writeSettings(file, patch) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...readSettings(file), ...patch }, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(file, 0o600); // "mode" above applies only when the file is created
+}
+
+const validIdleMinutes = minutes => Number.isInteger(minutes) && minutes >= MIN_IDLE_MINUTES && minutes <= MAX_IDLE_MINUTES;
+
+/** Idle minutes at start: the choice saved from the page, then ADMIN_UI_IDLE_MINUTES, then the default. */
+export function resolveIdleMinutes({ settingsFile, env } = {}) {
+  const saved = readSettings(settingsFile).idleMinutes;
+  if (validIdleMinutes(saved)) return saved;
+  const fromEnv = Number(env);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_IDLE_MS / MS_PER_MINUTE;
 }
 
 /** Which people file to use: the flag, then FLY_USERS_FILE, then the choice saved from the page, then the default. */
@@ -345,11 +374,29 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
     queue = next.catch(() => {});
     return next;
   };
+  // Starts from the saved choice or ADMIN_UI_IDLE_MINUTES (see resolveIdleMinutes); the page saves changes to the settings file.
+  let currentIdleMs = idleMs;
   let idleTimer;
   const touch = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => onIdle(), idleMs);
+    idleTimer = setTimeout(() => onIdle(), currentIdleMs);
     idleTimer.unref();
+  };
+  const idleSettings = () => ({ minutes: currentIdleMs / MS_PER_MINUTE, min: MIN_IDLE_MINUTES, max: MAX_IDLE_MINUTES });
+  const saveIdle = async req => {
+    const minutes = (await readBody(req))?.minutes;
+    if (!validIdleMinutes(minutes)) {
+      return { status: 400, body: { error: `Idle time must be a whole number of minutes from ${MIN_IDLE_MINUTES} to ${MAX_IDLE_MINUTES}.` } };
+    }
+    try {
+      writeSettings(settingsFile, { idleMinutes: minutes });
+    } catch (error) {
+      return { status: 500, body: { error: `Could not save the idle time (${error.code ?? "write failed"}). It was not changed.` } };
+    }
+    currentIdleMs = minutes * MS_PER_MINUTE;
+    touch(); // restart the countdown with the new length
+    audit(`idle time set to ${minutes} minutes`);
+    return { status: 200, body: idleSettings() };
   };
 
   const connect = entry => {
@@ -527,8 +574,7 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       } else if (target !== registryPath) {
         writeRegistry(target, readRegistry(registryPath));
       }
-      mkdirSync(dirname(settingsFile), { recursive: true });
-      writeFileSync(settingsFile, JSON.stringify({ usersFile: target }, null, 2) + "\n", { mode: 0o600 });
+      writeSettings(settingsFile, { usersFile: target });
       registryPath = target;
       audit(`people list file changed to ${target} (${existed ? "existing file used" : "list copied"})`);
       return { status: 200, body: { usersFile: target, adopted: existed, users: readRegistry(target).map(e => e.name) } };
@@ -876,6 +922,10 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
   const FLY_ONLY = /^\/api\/(storage|retention|limits|hide-usernames|tools|logs|users-file)(\/|$)/;
   async function api(req, url) {
     const path = url.pathname;
+    if (path === "/api/idle") {
+      if (req.method === "GET") return { status: 200, body: idleSettings() };
+      if (req.method === "PUT") return saveIdle(req);
+    }
     // A server reached by URL: show what it is running. Read-only; nothing here is a secret (the server reports no keys).
     if (!app && req.method === "GET" && path === "/api/server-settings") {
       const { status, data } = await callAdmin("GET", "/admin/settings");
@@ -1108,8 +1158,7 @@ async function main() {
   const key = randomBytes(24).toString("hex");
   const bootstrapCode = randomBytes(24).toString("hex");
   const bootstrapPin = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  const idleMinutes = Number(process.env.ADMIN_UI_IDLE_MINUTES);
-  const idleMs = (Number.isFinite(idleMinutes) && idleMinutes > 0 ? idleMinutes : 30) * 60 * 1000;
+  const idleMs = resolveIdleMinutes({ settingsFile, env: process.env.ADMIN_UI_IDLE_MINUTES }) * MS_PER_MINUTE;
   const admin = createAdminServer({
     app,
     ...(serverUrl ? { serverUrl: serverUrl.url } : {}),
@@ -1148,7 +1197,11 @@ async function main() {
   console.log(adminToken ? `People list: kept on the server (${serverUrl?.url ?? `https://${app}.fly.dev`}/admin/accounts)` : `People list file: ${usersFile}`);
   console.log(`PIN: ${bootstrapPin}   (the page asks for it; three wrong tries burn the link)`);
   console.log("Local only. The link works once and for two minutes; open it in your browser. Ctrl-C to stop.");
-  if (!args.noOpen) execFile(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [url], () => {});
+  // On Windows, rundll32 hands the URL straight to the default browser; `explorer <url>` can flash a File Explorer window first.
+  if (!args.noOpen) {
+    if (process.platform === "win32") execFile("rundll32", ["url.dll,FileProtocolHandler", url], () => {});
+    else execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {});
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -337,6 +337,12 @@
     $("users-file-load").hidden = !canLoad;
   }
 
+  function renderIdle(idle) {
+    $("idle-minutes").min = String(idle.min);
+    $("idle-minutes").max = String(idle.max);
+    $("idle-minutes").value = String(idle.minutes);
+    $("idle-source").textContent = `Closes after ${idle.minutes} min idle`;
+  }
   function renderLimits(limits) {
     $("limit-rate").value = String(limits.rate);
     $("limit-authfail").value = String(limits.authFail);
@@ -647,6 +653,13 @@
     }),
   );
   $("hide-key-copy").addEventListener("click", () => copy(hideKeyValue, "Key"));
+  $("idle-form").addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      renderIdle(await api("PUT", "/api/idle", { minutes: Number($("idle-minutes").value) }));
+      toast("Idle timeout saved. The countdown restarted.");
+    });
+  });
   $("limits-form").addEventListener("submit", event => {
     event.preventDefault();
     guarded(async () => {
@@ -689,6 +702,7 @@
       key = await signIn();
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
+      renderIdle(await api("GET", "/api/idle"));
       if (status.fly === false) {
         // Connected by URL, not to a Fly app: only people can be managed here.
         for (const id of ["tools-h", "limits-h", "hide-h", "storage-h", "retention-h", "logs-h"]) $(id).closest("section").hidden = true;

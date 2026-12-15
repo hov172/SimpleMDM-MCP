@@ -361,8 +361,7 @@ allow and deny lists, replaces the API key, manages report storage (see below), 
 is a one-time link plus a 6-digit PIN printed only in the terminal (the link works once and for two minutes, and three wrong PINs burn it, so someone who only saw the link or the browser command line cannot get in; the page swaps its code for a key held only
 in the page's memory, so the key never appears on a command line or in the terminal); it refuses requests with an unexpected `Host` or `Origin` header; the page loads no
 outside scripts and sets a strict Content-Security-Policy; secrets go to Fly over stdin; if Fly
-rejects a change, nothing is saved; and it exits after 30 minutes idle
-(`ADMIN_UI_IDLE_MINUTES`; only authenticated activity keeps it alive, and the 10-second background re-check of the people list does not count, so an open tab does not keep it running). Every action (page opened, wrong PIN, create, reveal,
+rejects a change, nothing is saved; and it exits after 30 minutes idle by default. The **Idle timeout** card changes that (1 to 240 minutes) and saves the choice in `reports/fly-admin-settings.json`; a saved choice wins over `ADMIN_UI_IDLE_MINUTES`, which sets the starting value until you save one. Only authenticated activity keeps it alive, and the 10-second background re-check of the people list does not count, so an open tab does not keep it running. Every action (page opened, wrong PIN, create, reveal,
 revoke, people list file change, tool lists, limits, automatic deletion, folder delete, file download, volume grow, key replacement) is logged to the terminal as `[admin] <timestamp> ...`
 and never with a secret. The request-limits card also shows the `fly.toml` concurrency values (read-only). Anyone who opens the link first controls the page, so do not share it. Known trade-off of the local-file mode (no `MCP_ADMIN_TOKEN`): the
 people list is stored in plaintext in `reports/fly-users.txt` (owner-only), because the page can

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+- **Admin page:** an **Idle timeout** card sets how long the page waits before it closes itself (1 to 240 minutes). The choice is saved in `reports/fly-admin-settings.json` and kept for the next launch; a saved choice wins over `ADMIN_UI_IDLE_MINUTES`, which wins over the 30-minute default. Settings are now written by merging, so saving one choice (such as the people list file) no longer erases another, and the file is set owner-only even when it already exists.
+- **Admin page (Windows):** the browser opens with `rundll32 url.dll,FileProtocolHandler` instead of `explorer`, which could flash a File Explorer window first.
+- **Hide usernames:** more login labels are treated as user fields (`userFullName`, `userDisplayName`, `userLogin`, `loginName`, `logonName`, `accountName`, `sAMAccountName`, `userPrincipalName`, `upn`, `lastLoggedOnUser`, `lastLogonUser`, `consoleUser`, `currentUser`). First and last name fields (`firstName`, `lastName`, `givenName`, `surname`) become codes in place without being searched for elsewhere, so a name like "Will" or "May" does not turn ordinary words into codes. A `DOMAIN\login` also hides the bare login.
+- Tests that call the username filter now use an empty reports folder, so they no longer pick up names from a machine's own reports.
+- `.gitattributes` keeps `*.sh` files and the `Dockerfile` on LF line endings in Windows checkouts.
 - Docs: new "Choosing which tools to expose" section in `docs/tools.md` for `SIMPLEMDM_TOOL_ALLOWLIST` and `SIMPLEMDM_TOOL_DENYLIST` (how matching works, that the deny list wins, how to check the result, examples and three read-only starter sets), and `docs/tool-names.md` listing all 205 tools. `test/toolNamesDoc.test.mjs` checks the list and every example against the real registry.
 - Docs: screenshots of the admin page (PIN, people and connect details, SimpleMDM API key, server settings) in `docs/images/`, made from a demo server with made-up people.
 - Docs: the quick start has an optional step for hiding usernames from the AI (`MCP_HIDE_USERNAMES` and a generated key).

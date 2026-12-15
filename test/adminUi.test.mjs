@@ -9,8 +9,8 @@ import { createServer as createNetServer } from "node:net";
 const freePort = () => new Promise((resolve, reject) => { const s = createNetServer(); s.once("error", reject); s.listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 import { rmSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createAdminServer, REMOTE_LIST, parseArgs, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
+import { dirname, join, resolve } from "node:path";
+import { createAdminServer, REMOTE_LIST, parseArgs, resolveIdleMinutes, resolveUsersFile, serverUrlProblem, usersFileProblem } from "../scripts/admin-ui.mjs";
 
 const KEY = "k".repeat(48);
 const FAKE_FLY = `#!/usr/bin/env bash
@@ -243,6 +243,78 @@ test("shuts down after the idle timeout", async () => {
   await new Promise(r => setTimeout(r, 200));
   assert.ok(idled, "onIdle fired");
   await admin.close();
+});
+
+test("idle time can be read and changed from the page", async () => {
+  const { admin, call } = await start({ idleMs: 2 * 60 * 1000 });
+  try {
+    const before = (await call("GET", "/api/idle")).json();
+    assert.deepEqual(before, { minutes: 2, min: 1, max: 240 });
+    const saved = await call("PUT", "/api/idle", { body: { minutes: 45 } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json().minutes, 45);
+    assert.equal((await call("GET", "/api/idle")).json().minutes, 45);
+  } finally { await admin.close(); }
+});
+
+test("idle time refuses values outside 1 to 240 whole minutes", async () => {
+  const { admin, call } = await start({ idleMs: 10 * 60 * 1000 });
+  try {
+    for (const minutes of [0, -5, 241, 1.5, "ten", null]) {
+      const res = await call("PUT", "/api/idle", { body: { minutes } });
+      assert.equal(res.status, 400, `minutes=${JSON.stringify(minutes)}`);
+    }
+    assert.equal((await call("GET", "/api/idle")).json().minutes, 10, "unchanged after refusals");
+  } finally { await admin.close(); }
+});
+
+test("idle time is remembered in the settings file and keeps the other saved choices", async () => {
+  const { sb, admin, call } = await start();
+  try {
+    mkdirSync(dirname(sb.settings), { recursive: true });
+    writeFileSync(sb.settings, JSON.stringify({ usersFile: "/somewhere/people.txt" }));
+    assert.equal((await call("PUT", "/api/idle", { body: { minutes: 90 } })).status, 200);
+    const saved = JSON.parse(readFileSync(sb.settings, "utf8"));
+    assert.equal(saved.idleMinutes, 90);
+    assert.equal(saved.usersFile, "/somewhere/people.txt", "the people-file choice is kept");
+    assert.equal(statSync(sb.settings).mode & 0o777, 0o600, "owner-only");
+    assert.equal((await call("PUT", "/api/idle", { body: { minutes: 0 } })).status, 400);
+    assert.equal(JSON.parse(readFileSync(sb.settings, "utf8")).idleMinutes, 90, "a refused value is not saved");
+  } finally { await admin.close(); }
+});
+
+test("switching the people file keeps a saved idle time", async () => {
+  const { sb, admin, call } = await start();
+  try {
+    await call("PUT", "/api/idle", { body: { minutes: 75 } });
+    const target = join(outsideDir(), "people.txt");
+    assert.equal((await call("PUT", "/api/users-file", { body: { path: target } })).status, 200);
+    const saved = JSON.parse(readFileSync(sb.settings, "utf8"));
+    assert.equal(saved.usersFile, target);
+    assert.equal(saved.idleMinutes, 75, "idle time survives the switch");
+  } finally { await admin.close(); }
+});
+
+test("resolveIdleMinutes: a saved choice beats ADMIN_UI_IDLE_MINUTES, which beats 30", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "idle-"));
+  const settings = join(dir, "settings.json");
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: undefined }), 30, "nothing set");
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: "20" }), 20, "env value");
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: "junk" }), 30, "a bad env value is ignored");
+  writeFileSync(settings, JSON.stringify({ idleMinutes: 90 }));
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: "20" }), 90, "saved wins over env");
+  writeFileSync(settings, JSON.stringify({ idleMinutes: 9999 }));
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: "20" }), 20, "an out-of-range saved value is ignored");
+  writeFileSync(settings, "{not json");
+  assert.equal(resolveIdleMinutes({ settingsFile: settings, env: undefined }), 30, "a broken file falls back");
+});
+
+test("idle time needs the admin key", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.equal((await call("GET", "/api/idle", { key: "" })).status, 401);
+    assert.equal((await call("PUT", "/api/idle", { key: "", body: { minutes: 5 } })).status, 401);
+  } finally { await admin.close(); }
 });
 
 test("rejects oversized request bodies", async () => {

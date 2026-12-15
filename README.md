@@ -768,7 +768,7 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `FLY_USERS_LEGACY` | No | *(unset)* | `1` lets `scripts/fly-users.*` run on a Fly app whose server has never started (first deploy only). Afterwards use the admin page. |
 | `FLY_BIN` | No | `fly` | Path to the `fly` CLI used by the setup scripts and admin page. |
 | `ADMIN_UI_PORT` | No | `47300` | Local admin page port. Unset: tries 47300, then any free port; an explicit value never falls back. |
-| `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. |
+| `ADMIN_UI_IDLE_MINUTES` | No | `30` | Admin UI exits after this many idle minutes. The page's **Idle timeout** card (1 to 240) saves a choice in `reports/fly-admin-settings.json`, and that saved choice wins over this variable. |
 | `FLY_USERS_FILE` | No | `reports/fly-users.txt` | Local per-person token registry used by the admin page and `scripts/fly-users.*`. For the admin page it ranks below `--users-file PATH` and above the choice saved from the page (`scripts/fly-users.*` ignore the saved choice). |
 | `FLY_ADMIN_SETTINGS_FILE` | No | `reports/fly-admin-settings.json` | Where the admin page remembers the people list file chosen on its page. |
 | `FLY_TOOL_LISTS_FILE` | No | `reports/fly-tool-lists.json` | Where the admin page stores the tool allow/deny lists. |
