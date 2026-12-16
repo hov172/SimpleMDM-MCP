@@ -23,6 +23,7 @@ SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://
 
 ## What's new
 
+- **0.45.4.** Device names are also left readable inside report text, not only in device fields. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.3.** A device's own name is no longer hidden, even when it holds a person's name. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.2.** Coded report files now change only the username and full-name columns; device names and other text stay as they are. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.1.** Coded report files: the manifest now matches the files that remain, only documents and bundles are removed, and a config backup is never touched. See [hide-usernames](docs/hide-usernames.md).
