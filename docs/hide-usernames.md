@@ -37,7 +37,7 @@ Fly restarts the app. Move the key into a password manager: Fly never shows a se
 **Docker.**
 
 ```bash
-docker run ... -e MCP_HIDE_USERNAMES=1 -e MCP_HIDE_USERNAMES_KEY="$(cat hide-key.txt)" simplemdm-mcp:0.45.5
+docker run ... -e MCP_HIDE_USERNAMES=1 -e MCP_HIDE_USERNAMES_KEY="$(cat hide-key.txt)" simplemdm-mcp:0.45.6
 ```
 
 **Claude Desktop (local, stdio).** In `claude_desktop_config.json`:
