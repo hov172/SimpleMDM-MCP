@@ -148,3 +148,23 @@ test("quoted cells, commas and line endings survive coding", () => {
   const out = readFileSync(join(dir, "users.csv"), "utf8");
   assert.match(out, /^serial,device,username,full_name\r\nC02X,"Lab, 2",user-[0-9a-f]{8},user-[0-9a-f]{8}\r\n$/);
 });
+
+test("a quoted multiline cell does not shift the coded column, and other cells are written back unchanged", () => {
+  const { root } = sample();
+  const dir = join(root, "inventory-5"); mkdirSync(dir);
+  const original = 'Device,Username,Note\r\n"Lab\nMac, ""2""",bdoe,"x\ny"\r\nC02Y,jsmith,plain\r\n';
+  writeFileSync(join(dir, "users.csv"), original);
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  const out = readFileSync(join(dir, "users.csv"), "utf8");
+  assert.doesNotMatch(out, /bdoe|jsmith/);
+  const code = /user-[0-9a-f]{8}/g;
+  assert.equal(out.replace(code, "U"), 'Device,Username,Note\r\n"Lab\nMac, ""2""",U,"x\ny"\r\nC02Y,U,plain\r\n', "device and note cells are exactly as written, row count unchanged");
+});
+
+test("the first column can be the user column and the next cell can span lines", () => {
+  const { root } = sample();
+  const dir = join(root, "inventory-6"); mkdirSync(dir);
+  writeFileSync(join(dir, "users.csv"), 'username,device\nbdoe,"A\nB"\n');
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  assert.match(readFileSync(join(dir, "users.csv"), "utf8"), /^username,device\nuser-[0-9a-f]{8},"A\nB"\n$/);
+});

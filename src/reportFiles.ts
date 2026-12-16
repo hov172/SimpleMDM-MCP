@@ -6,7 +6,7 @@
 //   - `read_report_file` pages any file through the normal tool channel (text, or base64 for binary),
 //   - `download_links` are short-lived signed URLs a person can open in a browser (no bearer token).
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, lstatSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { closeSync, createReadStream, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { dirname, basename, extname, join, resolve, sep } from "node:path";
@@ -20,6 +20,7 @@ const MAX_SCANNED = 5000; // look at this many files, then keep the newest MAX_L
 const MAX_DEPTH = 6;
 const DEFAULT_CHUNK = 60_000;
 const MAX_CHUNK = 200_000;
+const MAX_TRANSFORM_BYTES = 8 * 1024 * 1024; // the largest text file read whole to hide usernames
 const DEFAULT_TTL_SECONDS = 900;
 const MIN_TTL_SECONDS = 60;
 const MAX_TTL_SECONDS = 3600;
@@ -191,25 +192,38 @@ export function listReportFiles(subdir?: string, hidden: readonly string[] = [])
 export interface Chunk { path: string; encoding: "utf8" | "base64"; offset: number; total_bytes: number; next_offset: number | null; content: string }
 
 /** One page of a file. Text is returned as text (never cut inside a character); anything else as base64. */
-export function readReportChunk(rel: string, offset = 0, length = DEFAULT_CHUNK, hidden: readonly string[] = []): Chunk {
+export function readReportChunk(rel: string, offset = 0, length = DEFAULT_CHUNK, hidden: readonly string[] = [], transform?: (text: string, extension: string) => string): Chunk {
   if (!Number.isInteger(offset) || offset < 0) throw new Error("offset must be a whole number of bytes, 0 or more.");
   if (!Number.isInteger(length) || length < 1) throw new Error("length must be a whole number of bytes, 1 or more.");
   const full = confineToReports(rel);
   if (isHidden(relativeName(full), hidden)) notAvailable();
-  let total: number;
+  let fileSize: number;
   try {
     if (!statSync(full).isFile()) throw new Error("not a file");
-    total = statSync(full).size;
+    fileSize = statSync(full).size;
   } catch {
     throw new Error("That path is not a file in the reports/ folder.");
   }
-  const isText = extname(full).toLowerCase() in TEXT_TYPES;
+  const extension = extname(full).toLowerCase();
+  const isText = extension in TEXT_TYPES;
+  // A transform (hiding usernames) must see the whole file, so a name or a CSV header is never cut by a page.
+  // The pages and offsets then count the transformed text.
+  let whole: Buffer | undefined;
+  if (isText && transform) {
+    if (fileSize > MAX_TRANSFORM_BYTES) throw new Error(`That file is too large to read with usernames hidden (${fileSize} bytes; the limit is ${MAX_TRANSFORM_BYTES}). Open it from the reports folder or the download link instead.`);
+    whole = Buffer.from(transform(readFileSync(full, "utf8"), extension), "utf8");
+  }
+  const total = whole ? whole.length : fileSize;
   // Base64 expands by a third, so keep the encoded page near the same size. A text page is at least
   // 8 bytes so a multi-byte character always fits and the offset always moves forward.
   const wanted = isText ? Math.min(Math.max(length, 8), MAX_CHUNK) : Math.min(length, Math.floor(MAX_CHUNK * 0.75));
-  const buffer = Buffer.alloc(Math.max(0, Math.min(wanted, total - offset)));
-  const fd = openSync(full, "r");
-  try { readSync(fd, buffer, 0, buffer.length, offset); } finally { closeSync(fd); }
+  let buffer: Buffer;
+  if (whole) buffer = whole.subarray(Math.min(offset, whole.length), Math.min(offset + wanted, whole.length));
+  else {
+    buffer = Buffer.alloc(Math.max(0, Math.min(wanted, total - offset)));
+    const fd = openSync(full, "r");
+    try { readSync(fd, buffer, 0, buffer.length, offset); } finally { closeSync(fd); }
+  }
   let used = buffer.length;
   if (isText && offset + used < total) used = completeUtf8Prefix(buffer);
   const page = buffer.subarray(0, used);

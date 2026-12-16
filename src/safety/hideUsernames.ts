@@ -9,7 +9,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { codeFields } from "./codeFields.js";
+import { codeFields, csvRecords, csvValue } from "./codeFields.js";
 
 const MIN_NAME_LENGTH = 3;
 const SCAN_INTERVAL_MS = 5000;
@@ -59,6 +59,8 @@ export function csvCells(line: string): string[] {
 export interface UsernameHider {
   redact<T>(value: T): T;
   redactText(text: string): string;
+  /** A whole file's text, coded by its type (a JSON file by key, other text by table column). Call it on the whole file, not a page. */
+  redactFile(text: string, extension: string): string;
   restore<T>(value: T): T;
   learnFromReports(root: string): void;
   /** Every real name learned so far (first spelling seen). */
@@ -98,13 +100,9 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
   }
 
   function learnCsv(text: string): void {
-    const lines = text.split(/\r?\n/);
-    const columns = csvCells(lines[0] ?? "").flatMap((h, i) => (HIDDEN_KEYS.has(normalizeKey(h)) ? [i] : []));
-    if (columns.length === 0) return;
-    for (const line of lines.slice(1)) {
-      const cells = csvCells(line);
-      for (const i of columns) if (cells[i]) learn(cells[i]);
-    }
+    const records = csvRecords(text);
+    const columns = (records[0]?.cells ?? []).flatMap((h, i) => (HIDDEN_KEYS.has(normalizeKey(csvValue(h))) ? [i] : []));
+    for (const { cells } of records.slice(1)) for (const i of columns) if (cells[i]) learn(csvValue(cells[i]));
   }
 
   const mapStrings = (value: unknown, fn: (s: string) => string): unknown => {
@@ -159,6 +157,7 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
   return {
     redact: <T>(value: T): T => redactValue(value) as T,
     redactText: (text) => codeTables(text),
+    redactFile: (text, extension) => (extension.toLowerCase() === ".json" ? codeFields(text, ".json", codeField) : codeTables(text)),
     restore: <T>(value: T): T => mapStrings(value, (s) => s.replace(CODE_PATTERN, (code) => original.get(code) ?? code)) as T,
     names: () => [...original.values()],
     codeName: codePart,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createHttp, request } from "node:http";
@@ -363,4 +363,21 @@ test("the write audit folder inside reports/ is not reachable through the report
   } finally {
     if (before === undefined) delete process.env.MCP_WRITE_AUDIT_DIR; else process.env.MCP_WRITE_AUDIT_DIR = before;
   }
+});
+
+test("readReportChunk with a transform pages the transformed text, so every page is covered", () => {
+  writeFileSync(join(root, "audit-1", "users.csv"), "username,device\n" + Array.from({ length: 40 }, (_, i) => `person${i},Mac${i}`).join("\n") + "\n");
+  const upper = (text) => text.replace(/person(\d+)/g, "P$1");
+  const first = rf.readReportChunk("audit-1/users.csv", 0, 50, [], upper);
+  assert.match(first.content, /^username,device\nP0,Mac0/);
+  let text = first.content, next = first.next_offset, total = first.total_bytes;
+  while (next !== null) { const part = rf.readReportChunk("audit-1/users.csv", next, 50, [], upper); text += part.content; next = part.next_offset; assert.equal(part.total_bytes, total); }
+  assert.doesNotMatch(text, /person/);
+  assert.equal(text, upper(readFileSync(join(root, "audit-1", "users.csv"), "utf8")));
+  assert.equal(Buffer.byteLength(text), total, "total_bytes counts the transformed text");
+});
+
+test("readReportChunk refuses to transform a file that is too large", () => {
+  writeFileSync(join(root, "audit-1", "big.csv"), "a\n" + "x".repeat(9 * 1024 * 1024));
+  assert.throws(() => rf.readReportChunk("audit-1/big.csv", 0, 50, [], (t) => t), /too large/i);
 });

@@ -1,10 +1,9 @@
 // Code only the cells that hold a person (username, full name, email...) in a finished report file, and leave
 // everything else (device names, app names, ordinary words) as it is. Tables in CSV, Markdown and HTML, and
 // keys in JSON. Other text is not changed.
-// ponytail: a cell is matched by its column header; a name written in free text is not found. CSV is read line by
-// line, so a quoted cell that spans lines is not handled.
+// ponytail: a cell is matched by its column header; a name written in free text is not found.
 
-import { csvCells, isUserColumn } from "./hideUsernames.js";
+import { isUserColumn } from "./hideUsernames.js";
 
 const CODE_ONLY = /^user-[0-9a-f]{8}$/;
 type CodeName = (raw: string) => string;
@@ -16,14 +15,43 @@ const codeCell = (cell: string, codeName: CodeName): string => {
 
 const csvEscape = (cell: string): string => (/[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
 
+/** The value of one raw CSV cell: quotes removed and doubled quotes folded. */
+export const csvValue = (raw: string): string => (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw);
+
+/** Splits CSV text into records of raw cells (quotes kept) plus each record's line ending. A quoted cell may span lines. */
+export function csvRecords(text: string): Array<{ cells: string[]; eol: string }> {
+  const records: Array<{ cells: string[]; eol: string }> = [];
+  let cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      cell += c;
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+    } else if (c === '"') { quoted = true; cell += c; }
+    else if (c === ",") { cells.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      const eol = c === "\r" && text[i + 1] === "\n" ? (i++, "\r\n") : c;
+      cells.push(cell); records.push({ cells, eol }); cells = []; cell = "";
+    } else cell += c;
+  }
+  if (cell !== "" || cells.length > 0) { cells.push(cell); records.push({ cells, eol: "" }); }
+  return records;
+}
+
 function codeCsv(text: string, codeName: CodeName): string {
-  const parts = text.split(/(\r?\n)/); // keeps each line ending
-  const columns = csvCells(parts[0] ?? "").flatMap((h, i) => (isUserColumn(h) ? [i] : []));
+  const records = csvRecords(text);
+  const columns = (records[0]?.cells ?? []).flatMap((h, i) => (isUserColumn(csvValue(h)) ? [i] : []));
   if (columns.length === 0) return text;
-  return parts.map((line, n) => {
-    if (n === 0 || n % 2 === 1 || line === "") return line;
-    const cells = csvCells(line);
-    return cells.map((c, i) => csvEscape(columns.includes(i) ? codeCell(c, codeName) : c)).join(",");
+  return records.map((record, n) => {
+    const cells = n === 0 ? record.cells : record.cells.map((raw, i) => {
+      if (!columns.includes(i)) return raw;
+      const value = csvValue(raw);
+      const coded = codeCell(value, codeName);
+      return coded === value ? raw : csvEscape(coded);
+    });
+    return cells.join(",") + record.eol;
   }).join("");
 }
 

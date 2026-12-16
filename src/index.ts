@@ -4431,7 +4431,8 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
     case "read_report_file": {
       const offset = args.offset === undefined ? 0 : Number(args.offset);
       const length = args.length === undefined ? undefined : Number(args.length);
-      return readReportChunk(String(args.path ?? ""), offset, length, hiddenFolders());
+      const hide = hideUsernamesEnabled() ? (text: string, ext: string) => sharedHider().redactFile(text, ext) : undefined;
+      return readReportChunk(String(args.path ?? ""), offset, length, hiddenFolders(), hide);
     }
 
     case "recommend_fixes": {

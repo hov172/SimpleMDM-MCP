@@ -4,6 +4,11 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Fixed (hide usernames):** a CSV cell that spans several lines (a quoted cell with a line break) no longer shifts the coded column, so a username next to one is coded. CSV is now read record by record, and cells that are not coded are written back unchanged.
+- **Fixed (hide usernames):** `read_report_file` now hides usernames across the whole file before paging, so a later page of a CSV (which has no header row) or a name cut at a page boundary is no longer shown. Offsets and sizes count the coded text. A text file over 8 MiB is refused while hiding is on; open it from the reports folder or the download link.
+
 ## [0.45.6] - 2026-12-16
 
 - **Changed (hide usernames):** only user fields and user columns are coded now (username, login, email, full name, owner and so on; JSON keys and CSV, Markdown and HTML table columns). Device names, app and group names, log lines and other text are no longer swept for learned names. A username in free text or in an unusual column such as an SQL alias is not hidden.
