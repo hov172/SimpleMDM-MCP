@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [0.43.2] - 2026-12-15
+
+- Docs only: the README admin-page paragraph now describes the saved Idle timeout card, and the hide-usernames guide lists `user_first_name` and `user_last_name`.
+
 ## [0.43.1] - 2026-12-15
 
 - Docs only: `docs/fly-deploy.md` now says to start the admin page with `FLY_APP` and `MCP_ADMIN_TOKEN` together on Fly, and why `MCP_SERVER_URL` leaves the key and login cards on "Unknown" there.

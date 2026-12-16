@@ -23,6 +23,8 @@ SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://
 
 ## What's new
 
+- **0.43.2.** Docs only: the README admin-page paragraph now describes the saved Idle timeout card, and the hide-usernames guide lists `user_first_name` and `user_last_name`.
+
 - **0.43.1.** Docs only: the Fly deploy guide now says to start the admin page with `FLY_APP` and `MCP_ADMIN_TOKEN` together on Fly, and why `MCP_SERVER_URL` shows "Unknown" there.
 
 - **0.43.0.** The admin page has an **Idle timeout** card that saves how long it waits before closing itself, and more login labels (`sAMAccountName`, `userPrincipalName` and others) are hidden, with first and last names turned into codes in place. See [Hiding usernames from the AI](docs/hide-usernames.md).
