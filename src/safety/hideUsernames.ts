@@ -76,6 +76,9 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
   let matcher: RegExp | undefined;
   let matcherSize = -1;
   let lastScanStart = 0;
+  const deviceNames = new Set<string>(); // lowercased device names, kept readable in text
+  let deviceMatcher: RegExp | undefined;
+  let deviceMatcherSize = -1;
 
   const codeFor = (name: string): string =>
     `user-${createHmac("sha256", key).update(name.toLowerCase()).digest("hex").slice(0, 8)}`;
@@ -102,31 +105,55 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     return code;
   }
 
-  function sweep(text: string): string {
-    if (known.size === 0 || text === "") return text;
+  const learnDevice = (raw: string): void => { const n = raw.trim().toLowerCase(); if (n.length >= MIN_NAME_LENGTH) deviceNames.add(n); };
+  const isDeviceKey = (key: string, hasMarker: boolean): boolean => DEVICE_NAME_KEYS.has(key) || (hasMarker && key === "name");
+
+  const sweepNames = (text: string): string => {
     if (!matcher || matcherSize !== known.size) {
       const names = [...known.keys()].sort((a, b) => b.length - a.length).map(escapeRegex);
       matcher = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.join("|")})(?![\\p{L}\\p{N}])`, "giu");
       matcherSize = known.size;
     }
     return text.replace(matcher, (hit) => known.get(hit.toLowerCase()) ?? hit);
+  };
+
+  // Device names are left as they are. A device named exactly like a known person is not protected.
+  // ponytail: a device name is matched as a whole string anywhere in the text, so a name that is also a common
+  // phrase is left readable there; the catch is a person's name written inside such a phrase.
+  function sweep(text: string): string {
+    if (known.size === 0 || text === "") return text;
+    const protectable = [...deviceNames].filter((n) => !known.has(n));
+    if (protectable.length === 0) return sweepNames(text);
+    if (!deviceMatcher || deviceMatcherSize !== deviceNames.size + known.size) {
+      const alt = protectable.sort((a, b) => b.length - a.length).map(escapeRegex).join("|");
+      deviceMatcher = new RegExp(`((?<![\\p{L}\\p{N}])(?:${alt})(?![\\p{L}\\p{N}]))`, "giu");
+      deviceMatcherSize = deviceNames.size + known.size;
+    }
+    return text.split(deviceMatcher).map((part, i) => (i % 2 === 1 ? part : sweepNames(part))).join("");
   }
 
   function learnCsv(text: string): void {
     const lines = text.split(/\r?\n/);
-    const columns = csvCells(lines[0] ?? "").map((h, i) => (HIDDEN_KEYS.has(normalizeKey(h)) ? i : -1)).filter((i) => i >= 0);
-    if (columns.length === 0) return;
+    const headers = csvCells(lines[0] ?? "").map(normalizeKey);
+    const hasMarker = headers.some((h) => DEVICE_MARKER_KEYS.has(h));
+    const columns = headers.flatMap((h, i) => (HIDDEN_KEYS.has(h) ? [i] : []));
+    const deviceColumns = headers.flatMap((h, i) => (isDeviceKey(h, hasMarker) ? [i] : []));
+    if (columns.length === 0 && deviceColumns.length === 0) return;
     for (const line of lines.slice(1)) {
       const cells = csvCells(line);
       for (const i of columns) if (cells[i]) learn(cells[i]);
+      for (const i of deviceColumns) if (cells[i]) learnDevice(cells[i]);
     }
   }
 
   function learnKeys(value: unknown): void {
     if (Array.isArray(value)) { value.forEach(learnKeys); return; }
     if (value === null || typeof value !== "object") return;
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const entries = Object.entries(value as Record<string, unknown>);
+    const hasMarker = entries.some(([k]) => DEVICE_MARKER_KEYS.has(normalizeKey(k)));
+    for (const [k, v] of entries) {
       if (typeof v === "string" && HIDDEN_KEYS.has(normalizeKey(k))) learn(v);
+      else if (typeof v === "string" && isDeviceKey(normalizeKey(k), hasMarker)) learnDevice(v);
       else learnKeys(v);
     }
   }
@@ -161,7 +188,7 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
       const path = join(dir, e.name);
       if (e.isDirectory()) { scan(path, depth + 1); continue; }
       const isNames = e.name === NAMES_FILE;
-      if (!isNames && e.name !== "users.csv") continue;
+      if (!isNames && e.name !== "users.csv" && e.name !== "devices.csv") continue;
       try {
         if (statSync(path).mtimeMs <= lastScanStart) continue;
         const text = readFileSync(path, "utf8");

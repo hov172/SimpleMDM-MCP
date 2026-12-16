@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Changed (hide usernames):** device names are also left readable inside report text and other text, not only in device fields. A device named exactly like a known username is still coded.
+
 ## [0.45.3] - 2026-12-16
 
 - **Changed (hide usernames):** a device's own name (`name` on a device record, `device_name`, `computer_name`, `hostname`) is no longer coded, even when it holds a person's name. Username and full-name fields on the device are still coded. Names in free text, logs and report text are still swept.
