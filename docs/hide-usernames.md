@@ -20,6 +20,7 @@ It is off unless you turn it on.
 |---|---|
 | `MCP_HIDE_USERNAMES` | `1` (or `true`, `on`, `yes`) turns it on. Read on every call, so a restart is the only thing needed. |
 | `MCP_HIDE_USERNAMES_KEY` | Optional but recommended. Any long random string. The codes are built from it, so a fixed key keeps the same person on the same code after a restart. Without it the server makes a random key at each start and codes change every time. |
+| `MCP_HIDE_USERNAMES_FILES` | Optional. `1` also writes codes (not names) into the report files the server builds, once the report is done. Needs `MCP_HIDE_USERNAMES`. PDF and Word copies are removed, because they cannot be coded or revealed. The real names go to a private `hidden-names.txt` in the reports folder, which is never listed or downloaded, so the reveal script still works. Default: off. |
 
 **On Fly.** Generate the key into an owner-only file first, then set both secrets from it so the key stays out of your shell history:
 
@@ -84,9 +85,10 @@ A longer word that merely contains a name is left alone (`jsmithson` stays). Nam
 
 ## Reports
 
-- **Reports the server builds** (inventory, audits, logs) keep the real names in their files. Only what is sent back to Claude is filtered: the summary, the first part of `report.md`, and anything read with `read_report_file`.
+- **Reports the server builds** (inventory, audits, logs) keep the real names in their files, unless you turn on `MCP_HIDE_USERNAMES_FILES` (see below). Only what is sent back to Claude is filtered: the summary, the first part of `report.md`, and anything read with `read_report_file`.
 - **Open the real report yourself** from the `reports/` folder or the download link. It never passes through Claude. Ask for the format by name: *"run the inventory report as a PDF"*.
 - **`read_report_file` refuses non-text files** (PDF, Word, spreadsheets) while the setting is on, because names inside them cannot be hidden. Text and CSV files are filtered.
+- **Coded report files (opt-in).** With `MCP_HIDE_USERNAMES_FILES=1` the server rewrites each new report's text files (`.md .txt .csv .tsv .json .html .htm .log`) with codes before anything lists, links or zips them, so a report folder is safe to share. PDF, Word and other non-text files are removed from the folder, because they cannot be coded or revealed; ask for the report again with the setting off if you need one. If coding fails, the report is not listed at all. The reveal script turns codes back into names using `hidden-names.txt`, a private file in the reports folder that is never listed, downloaded or read through `read_report_file`. Reports made before you turned it on do not change. On Fly, the admin page's **Report files** switch (in the **Hide usernames from Claude** card) sets the secret. The same limits as the live filter apply: a name the filter never learned stays in the file, and a login that is also an ordinary word (such as `user`) is coded wherever it appears.
 - **A PDF that Claude writes itself** (for example *"make a PDF of this"*) contains codes, not names, because that is all Claude saw. Use the reveal script on the source text, or ask for the server's report tool instead.
 - **Skip user data entirely** with `no_users: true` on the `run_inventory_report` tool (ask Claude: *"run the inventory report without users"*), or `--no-users` on the command line (`node dist/reports/cli.js inventory --no-users`). No usernames are fetched and no `users.csv` is written. A search that uses a user term then errors. Without it, the per-device `users.csv` is written to disk and filtered on its way to Claude.
 

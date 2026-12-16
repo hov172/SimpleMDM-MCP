@@ -66,6 +66,7 @@ code { font-family: var(--mono); font-size: .85em; padding: .1em .35em; border-r
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem 1.35rem 1.35rem; box-shadow: var(--shadow); min-width: 0; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .9rem; }
 .card h3 { font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
+.card h4 { margin: 1rem 0 .3rem; font-size: .9rem; font-weight: 650; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem 1.5rem; margin-top: .9rem; }
 .settings-group h4 { margin: 0 0 .4rem; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .settings-group dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: .3rem .75rem; font-size: .88rem; }

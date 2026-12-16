@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+const { createUsernameHider } = await import("../dist/safety/hideUsernames.js");
+const { codeReportFolder, hideFilesEnabled, NAMES_FILE } = await import("../dist/safety/codeReportFiles.js");
+const { listReportFiles } = await import("../dist/reportFiles.js");
+const KEY = "k".repeat(32);
+
+function sample() {
+  const root = mkdtempSync(join(tmpdir(), "code-files-"));
+  const dir = join(root, "inventory-1");
+  mkdirSync(join(dir, "sub"), { recursive: true });
+  writeFileSync(join(dir, "users.csv"), "serial,username,full_name\nC02X,bdoe,Bob Doe\n");
+  writeFileSync(join(dir, "sub", "report.md"), "# Report\nBob Doe (bdoe) has 3 apps.\n");
+  writeFileSync(join(dir, "report.pdf"), "%PDF Bob Doe");
+  writeFileSync(join(dir, "report.docx"), "PK Bob Doe");
+  return { root, dir };
+}
+
+test("the setting needs hide usernames on as well", () => {
+  const was = { ...process.env };
+  try {
+    process.env.MCP_HIDE_USERNAMES = "1"; delete process.env.MCP_HIDE_USERNAMES_FILES;
+    assert.equal(hideFilesEnabled(), false, "files setting off");
+    process.env.MCP_HIDE_USERNAMES_FILES = "1";
+    assert.equal(hideFilesEnabled(), true);
+    delete process.env.MCP_HIDE_USERNAMES;
+    assert.equal(hideFilesEnabled(), false, "hide usernames off");
+  } finally { process.env = was; }
+});
+
+test("text files get codes, PDF and Word copies are removed, and the names are kept in a private file", () => {
+  const { root, dir } = sample();
+  const result = codeReportFolder(dir, root, createUsernameHider(KEY));
+  assert.deepEqual({ coded: result.coded, removed: result.removed.sort() }, { coded: 2, removed: ["report.docx", "report.pdf"] });
+  const csv = readFileSync(join(dir, "users.csv"), "utf8"), md = readFileSync(join(dir, "sub", "report.md"), "utf8");
+  assert.doesNotMatch(csv + md, /bdoe|Bob Doe/i);
+  assert.match(csv, /user-[0-9a-f]{8}/);
+  assert.equal(existsSync(join(dir, "report.pdf")), false);
+  const names = readFileSync(join(root, NAMES_FILE), "utf8");
+  assert.match(names, /Bob Doe/); assert.match(names, /bdoe/);
+  assert.equal(statSync(join(root, NAMES_FILE)).mode & 0o777, 0o600);
+});
+
+test("a second report adds to the names file instead of replacing it, and coding twice changes nothing", () => {
+  const { root, dir } = sample();
+  const hider = createUsernameHider(KEY);
+  codeReportFolder(dir, root, hider);
+  const again = codeReportFolder(dir, root, hider);
+  assert.equal(again.coded, 0, "already coded");
+  const dir2 = join(root, "inventory-2"); mkdirSync(dir2);
+  writeFileSync(join(dir2, "users.csv"), "serial,username,full_name\nC03Y,asmith,Ann Smith\n");
+  codeReportFolder(dir2, root, hider);
+  const names = readFileSync(join(root, NAMES_FILE), "utf8");
+  assert.match(names, /Bob Doe/); assert.match(names, /Ann Smith/);
+});
+
+test("the names file is never listed, and a fresh hider learns from it", () => {
+  const { root, dir } = sample();
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  process.env.MCP_REPORTS_DIR = root;
+  assert.equal(listReportFiles().files.some(f => f.path.includes("hidden-names")), false);
+  const fresh = createUsernameHider(KEY);
+  fresh.learnFromReports(root);
+  assert.doesNotMatch(fresh.redactText("Bob Doe logged in as bdoe"), /Bob Doe|bdoe/);
+});
+
+test("the reveal script turns codes back into names using the names file", () => {
+  const { root, dir } = sample();
+  const hider = createUsernameHider(KEY);
+  codeReportFolder(dir, root, hider);
+  const input = join(root, "coded.txt"), out = join(root, "revealed.txt");
+  writeFileSync(input, `seen: ${hider.redactText("bdoe")}\n`);
+  const run = spawnSync(process.execPath, ["scripts/reveal-usernames.mjs", "--in", input, "--out", out, "--reports", root],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MCP_HIDE_USERNAMES_KEY: KEY } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(readFileSync(out, "utf8"), /seen: bdoe/);
+});

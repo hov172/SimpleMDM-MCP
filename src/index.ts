@@ -52,6 +52,7 @@ import { WRITE_TIERS, CONFIRM_TIERS, type RiskTier } from "./safety/tiers.js";
 import { canonicalArgsHash, issueToken, redeemToken } from "./safety/confirm.js";
 import { redactArgs, writeAuditEntry, readAuditEntries, type AuditEntry, type AuditPhase, type AuditOutcome } from "./safety/audit.js";
 import { hideUsernamesEnabled, sharedHider } from "./safety/hideUsernames.js";
+import { codeReportFolder, hideFilesEnabled } from "./safety/codeReportFiles.js";
 import { runReport } from "./reports/cli.js";
 import { writeReportExtras } from "./reports/engine/extras.js";
 import { compareVersions } from "./reports/domain/sofa-eval.js";
@@ -108,7 +109,11 @@ const prepareRemoteRun = (): void => {
 const hiddenFolders = (): string[] => hiddenReportPrefixes(tool => EXPOSED_NAMES.has(tool));
 /** Names (and, for remote callers, signed links) for what a report tool wrote. Never fails the tool. */
 const describeSafe = async (dir: string): Promise<Record<string, unknown>> => {
-  try { return { ...(await describeOutput(dir, { remote: isRemoteCall() })) }; } catch (error) { return { output_dir: dir, output_error: error instanceof Error ? error.message : String(error) }; }
+  try {
+    // MCP_HIDE_USERNAMES_FILES: code the files before anything lists, links or zips them. If it fails, nothing is listed.
+    const coded = hideFilesEnabled() ? codeReportFolder(confineToReports(dir), reportsRoot(), sharedHider()) : undefined;
+    return { ...(await describeOutput(dir, { remote: isRemoteCall() })), ...(coded ? { usernames_coded_in_files: coded } : {}) };
+  } catch (error) { return { output_dir: dir, output_error: error instanceof Error ? error.message : String(error) }; }
 };
 
 // ─── Config ───────────────────────────────────────────────────────────────────

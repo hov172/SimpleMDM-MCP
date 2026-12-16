@@ -2030,11 +2030,13 @@ const HIDE_ON = "MCP_HIDE_USERNAMES abcd1234 now\nMCP_HIDE_USERNAMES_KEY ef56789
 test("hide usernames: status reads only which secrets exist", async () => {
   const { admin, call } = await start();
   try {
-    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: false });
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: false, files: false });
     process.env.FAKE_SECRETS_LIST = HIDE_ON;
-    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: true, keySet: true });
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: true, keySet: true, files: false });
     process.env.FAKE_SECRETS_LIST = "MCP_HIDE_USERNAMES_KEY ef567890 now";
-    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: true });
+    assert.deepEqual((await call("GET", "/api/hide-usernames")).json(), { enabled: false, keySet: true, files: false });
+    process.env.FAKE_SECRETS_LIST = `${HIDE_ON}\nMCP_HIDE_USERNAMES_FILES 12345678 now`;
+    assert.equal((await call("GET", "/api/hide-usernames")).json().files, true);
   } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
 });
 
@@ -2078,6 +2080,33 @@ test("hide usernames: turning off removes the switch but keeps the key", async (
     assert.match(sb.calls(), /secrets unset -a test-app MCP_HIDE_USERNAMES$/m);
     assert.doesNotMatch(sb.calls(), /secrets unset .*MCP_HIDE_USERNAMES_KEY/);
   } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: the report-files switch is its own secret, and needs hiding usernames on first", async () => {
+  const { admin, call, sb } = await start();
+  try {
+    const early = await call("PUT", "/api/hide-usernames/files", { body: { enabled: true } });
+    assert.equal(early.status, 409, "hiding usernames is off");
+    assert.doesNotMatch(sb.secrets(), /MCP_HIDE_USERNAMES_FILES/);
+    process.env.FAKE_SECRETS_LIST = HIDE_ON;
+    const on = await call("PUT", "/api/hide-usernames/files", { body: { enabled: true } });
+    assert.equal(on.status, 200);
+    assert.deepEqual(on.json(), { enabled: true, keySet: true, files: true });
+    assert.match(sb.secrets(), /MCP_HIDE_USERNAMES_FILES="1"/);
+    const off = await call("PUT", "/api/hide-usernames/files", { body: { enabled: false } });
+    assert.equal(off.status, 200);
+    assert.match(sb.calls(), /secrets unset -a test-app MCP_HIDE_USERNAMES_FILES$/m);
+    assert.doesNotMatch(sb.calls(), /secrets unset .*MCP_HIDE_USERNAMES( |$)(?!_)/m);
+    assert.equal((await call("PUT", "/api/hide-usernames/files", { body: { enabled: "yes" } })).status, 400);
+  } finally { delete process.env.FAKE_SECRETS_LIST; await admin.close(); }
+});
+
+test("hide usernames: the page has the report-files switch", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.match((await call("GET", "/", { key: "" })).text, /id="hide-files-toggle"/);
+    assert.match((await call("GET", "/app.js", { key: "" })).text, /\/api\/hide-usernames\/files/);
+  } finally { await admin.close(); }
 });
 
 test("hide usernames: a new key is shown once and differs each time", async () => {

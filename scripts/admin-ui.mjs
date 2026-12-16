@@ -59,6 +59,7 @@ const RATE_VAR = "MCP_HTTP_RATE_LIMIT";
 const AUTH_FAIL_VAR = "MCP_HTTP_AUTH_FAIL_LIMIT";
 const HIDE_VAR = "MCP_HIDE_USERNAMES";
 const HIDE_KEY_VAR = "MCP_HIDE_USERNAMES_KEY";
+const HIDE_FILES_VAR = "MCP_HIDE_USERNAMES_FILES";
 const HIDE_KEY_BYTES = 32;
 const DEFAULT_RATE = 120;
 const DEFAULT_AUTH_FAIL = 10;
@@ -831,7 +832,7 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
     const listed = await runFly(flyBin, ["secrets", "list", "-a", app]);
     if (!listed.ok) return undefined;
     const names = new Set(listed.out.replace(ANSI_CODES, "").split("\n").map(line => line.trim().split(/\s+/)[0]));
-    return { enabled: names.has(HIDE_VAR), keySet: names.has(HIDE_KEY_VAR) };
+    return { enabled: names.has(HIDE_VAR), keySet: names.has(HIDE_KEY_VAR), files: names.has(HIDE_FILES_VAR) };
   };
 
   const hideFailed = { status: 502, body: { error: "Fly rejected the update; nothing was changed." } };
@@ -851,6 +852,21 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       if (!(await runFly(flyBin, ["secrets", "import", "-a", app], lines)).ok) return hideFailed;
       audit(newKey ? "turned on hiding usernames and made its key" : "turned on hiding usernames");
       return { status: 200, body: { enabled: true, keySet: true, ...(newKey ? { newKey } : {}) } };
+    });
+
+  // Whether the server also writes codes (not names) into report files. It only takes effect while hiding usernames is on.
+  const saveHideFiles = body =>
+    serialized(async () => {
+      if (typeof body.enabled !== "boolean") return { status: 400, body: { error: "Say whether to turn it on or off." } };
+      const current = await hideStatus();
+      if (!current) return { status: 502, body: { error: "Could not check Fly, so nothing was changed. Try again." } };
+      if (body.enabled && !current.enabled) return { status: 409, body: { error: "Turn on hiding usernames first." } };
+      const done = body.enabled
+        ? await runFly(flyBin, ["secrets", "import", "-a", app], `${HIDE_FILES_VAR}="1"\n`)
+        : await runFly(flyBin, ["secrets", "unset", "-a", app, HIDE_FILES_VAR]);
+      if (!done.ok) return hideFailed;
+      audit(body.enabled ? "turned on coded report files" : "turned off coded report files");
+      return { status: 200, body: { ...current, files: body.enabled } };
     });
 
   const newHideKey = () =>
@@ -1018,6 +1034,7 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
       if (req.method === "PUT") return saveHide(await readBody(req));
     }
     if (path === "/api/hide-usernames/key" && req.method === "POST") return newHideKey();
+    if (path === "/api/hide-usernames/files" && req.method === "PUT") return saveHideFiles(await readBody(req));
     if (path === "/api/tools") {
       if (req.method === "GET") return { status: 200, body: await currentTools() };
       if (req.method === "PUT") return saveTools(await readBody(req));

@@ -12,6 +12,8 @@ import { join } from "node:path";
 const MIN_NAME_LENGTH = 3;
 const SCAN_INTERVAL_MS = 5000;
 const SCAN_MAX_DEPTH = 4;
+// Real names saved when report files are coded (MCP_HIDE_USERNAMES_FILES), one per line, so codes can be revealed later.
+export const NAMES_FILE = "hidden-names.txt";
 const CODE_PATTERN = /\buser-[0-9a-f]{8}\b/g;
 
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[_\-\s]/g, "");
@@ -53,6 +55,8 @@ export interface UsernameHider {
   redactText(text: string): string;
   restore<T>(value: T): T;
   learnFromReports(root: string): void;
+  /** Every real name learned so far (first spelling seen). */
+  names(): string[];
 }
 
 export function createUsernameHider(key: string | Buffer = randomBytes(32)): UsernameHider {
@@ -68,7 +72,7 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
   function learn(raw: string): void {
     const name = raw.trim();
     const lower = name.toLowerCase();
-    if (name.length < MIN_NAME_LENGTH || known.has(lower)) return;
+    if (name.length < MIN_NAME_LENGTH || known.has(lower) || /^user-[0-9a-f]{8}$/.test(lower)) return; // a code is never a name
     const code = codeFor(lower);
     known.set(lower, code);
     if (!original.has(code)) original.set(code, name);
@@ -139,9 +143,12 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     for (const e of entries) {
       const path = join(dir, e.name);
       if (e.isDirectory()) { scan(path, depth + 1); continue; }
-      if (e.name !== "users.csv") continue;
+      const isNames = e.name === NAMES_FILE;
+      if (!isNames && e.name !== "users.csv") continue;
       try {
-        if (statSync(path).mtimeMs > lastScanStart) learnCsv(readFileSync(path, "utf8"));
+        if (statSync(path).mtimeMs <= lastScanStart) continue;
+        const text = readFileSync(path, "utf8");
+        if (isNames) text.split(/\r?\n/).forEach(learn); else learnCsv(text);
       } catch { /* unreadable file: skip */ }
     }
   }
@@ -151,6 +158,7 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     redact: <T>(value: T): T => { learnKeys(value); return redactValue(value) as T; },
     redactText: (text) => { learnCsv(text); return sweep(text); },
     restore: <T>(value: T): T => mapStrings(value, (s) => s.replace(CODE_PATTERN, (code) => original.get(code) ?? code)) as T,
+    names: () => [...original.values()],
     learnFromReports(root) {
       const now = Date.now();
       if (now - lastScanStart < SCAN_INTERVAL_MS) return;

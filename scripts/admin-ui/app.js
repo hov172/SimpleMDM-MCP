@@ -354,10 +354,15 @@
   }
 
   let hideKeyValue = "";
+  let hideFilesOn = false;
   function renderHide(state) {
     $("hide-status").textContent = state.enabled ? "On" : state.keySet ? "Off (a key is saved)" : "Off";
     $("hide-toggle").textContent = state.enabled ? "Turn off" : "Turn on";
     $("hide-new-key").hidden = !state.keySet;
+    $("hide-files-status").textContent = state.files ? "Codes in files" : "Real names in files";
+    $("hide-files-toggle").textContent = state.files ? "Turn off" : "Turn on";
+    $("hide-files-toggle").disabled = !state.enabled && !state.files;
+    hideFilesOn = Boolean(state.files);
     hideKeyValue = state.newKey ?? "";
     $("hide-key-value").textContent = hideKeyValue;
     $("hide-key-reveal").hidden = !hideKeyValue;
@@ -643,6 +648,14 @@
       if (!(await askConfirm(turningOn ? "Hide usernames?" : "Show usernames again?", turningOn ? "Claude will see codes instead of names. The app restarts." : "Claude will see real names again. The app restarts.", turningOn ? "Turn on" : "Turn off"))) return;
       renderHide(await working("Saving and applying to Fly…", () => api("PUT", "/api/hide-usernames", { enabled: turningOn })));
       toast(turningOn ? "Hiding usernames is on. The app is restarting." : "Hiding usernames is off. The app is restarting.");
+    }),
+  );
+  $("hide-files-toggle").addEventListener("click", () =>
+    guarded(async () => {
+      const turningOn = !hideFilesOn;
+      if (!(await askConfirm(turningOn ? "Code the report files?" : "Keep real names in report files?", turningOn ? "New reports are written with codes instead of names, and no PDF or Word copy is made. Reports already on the server do not change. The app restarts." : "New reports keep real names in their files again. The app restarts.", turningOn ? "Turn on" : "Turn off"))) return;
+      renderHide(await working("Saving and applying to Fly…", () => api("PUT", "/api/hide-usernames/files", { enabled: turningOn })));
+      toast(turningOn ? "Report files will be coded. The app is restarting." : "Report files keep real names. The app is restarting.");
     }),
   );
   $("hide-new-key").addEventListener("click", () =>

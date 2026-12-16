@@ -765,6 +765,7 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
 | `MCP_HIDE_USERNAMES` | No | unset | `1` hides usernames from the AI: user fields become codes like `user-7f3a09bc` and learned names are replaced everywhere in results. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
 | `MCP_HIDE_USERNAMES_KEY` | No | random per start | Key the codes are built from. Set a fixed long random value to keep codes the same across restarts. Keep it as private as the admin token. |
+| `MCP_HIDE_USERNAMES_FILES` | No | off | Also write codes, not names, into report files the server builds; PDF and Word copies are removed. Needs `MCP_HIDE_USERNAMES`. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
 | `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts`, `/admin/settings` and (only with `MCP_CREDENTIAL_STORE=1`) `/admin/credentials`, and makes the admin page keep the people list on the server. Guard it like the admin page. |
 | `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). If it sits inside `reports/`, the report tools hide it under whatever name you give it. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |
@@ -836,7 +837,7 @@ Server fetched:   {"username": "jsmith", "full_name": "Jane Smith"}      Jane Sm
 Claude receives:  {"username": "user-7f3a09bc", "full_name": "user-c41e5d02"}   user-c41e5d02's MacBook, login by user-7f3a09bc
 ```
 
-Codes in your later requests turn back into the real name, so lookups and writes still work. Report files on disk keep the real names; non-text report files are refused while it is on. To turn codes in a text file back into names, run `MCP_HIDE_USERNAMES_KEY=<key> node scripts/reveal-usernames.mjs --in claude-report.md` yourself, on your own computer (not through Claude): it writes a new owner-only file and prints only a count. Limits: a name is hidden outside user fields only after it has appeared in one, and anything you type into the chat has already gone to Anthropic. On Fly, the admin page's **Hide usernames from Claude** card turns it on and makes the key.
+Codes in your later requests turn back into the real name, so lookups and writes still work. Report files on disk keep the real names (set `MCP_HIDE_USERNAMES_FILES=1` to code them too); non-text report files are refused while it is on. To turn codes in a text file back into names, run `MCP_HIDE_USERNAMES_KEY=<key> node scripts/reveal-usernames.mjs --in claude-report.md` yourself, on your own computer (not through Claude): it writes a new owner-only file and prints only a count. Limits: a name is hidden outside user fields only after it has appeared in one, and anything you type into the chat has already gone to Anthropic. On Fly, the admin page's **Hide usernames from Claude** card turns it on and makes the key.
 
 **The config file is plaintext.** `claude_desktop_config.json` stores the API key in cleartext on disk. Treat it like a password file. Do not use a full-permission API key on a shared machine.
 
