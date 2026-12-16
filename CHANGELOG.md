@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.45.0] - 2026-12-16
 
 - **Coded report files (opt-in):** `MCP_HIDE_USERNAMES_FILES=1`, with hiding usernames on, writes codes instead of names into the text files of each new report. PDF and Word copies are removed. A private `hidden-names.txt` in the reports folder (never listed or downloaded) lets the reveal script restore names. The admin page's **Hide usernames from Claude** card has a **Report files** switch.
 - **Fixed:** the hider no longer learns a code as if it were a name, so coding the same text twice changes nothing.
