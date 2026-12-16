@@ -52,7 +52,7 @@ import { WRITE_TIERS, CONFIRM_TIERS, type RiskTier } from "./safety/tiers.js";
 import { canonicalArgsHash, issueToken, redeemToken } from "./safety/confirm.js";
 import { redactArgs, writeAuditEntry, readAuditEntries, type AuditEntry, type AuditPhase, type AuditOutcome } from "./safety/audit.js";
 import { hideUsernamesEnabled, sharedHider } from "./safety/hideUsernames.js";
-import { codeReportFolder, hideFilesEnabled } from "./safety/codeReportFiles.js";
+import { codeReportFolder, hideFilesEnabled, linksAllowed } from "./safety/codeReportFiles.js";
 import { runReport } from "./reports/cli.js";
 import { writeReportExtras } from "./reports/engine/extras.js";
 import { compareVersions } from "./reports/domain/sofa-eval.js";
@@ -112,8 +112,16 @@ const describeSafe = async (dir: string): Promise<Record<string, unknown>> => {
   try {
     // MCP_HIDE_USERNAMES_FILES: code the files before anything lists, links or zips them. If it fails, nothing is listed.
     const coded = hideFilesEnabled() ? codeReportFolder(confineToReports(dir), reportsRoot(), sharedHider()) : undefined;
-    return { ...(await describeOutput(dir, { remote: isRemoteCall() })), ...(coded ? { usernames_coded_in_files: coded } : {}) };
+    return { ...(await describeOutput(dir, { remote: isRemoteCall(), links: linksAllowed() })), ...(coded ? { usernames_coded_in_files: coded } : {}) };
   } catch (error) { return { output_dir: dir, output_error: error instanceof Error ? error.message : String(error) }; }
+};
+/** After a report run that failed: code what it left on disk, so a failure never leaves real names readable. */
+const codeLeftovers = (dir: string | undefined): void => {
+  if (!dir || !hideFilesEnabled()) return;
+  try {
+    const abs = confineToReports(dir);
+    if (existsSync(abs)) codeReportFolder(abs, reportsRoot(), sharedHider());
+  } catch (error) { console.error(`[hide-usernames] could not code the files of a failed run: ${error instanceof Error ? error.message : String(error)}`); }
 };
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -3747,6 +3755,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           ...(await describeSafe(outDir)),
         };
       } catch (err: any) {
+        codeLeftovers(outDir);
         return {
           success: false,
           error: err.message,
@@ -3808,6 +3817,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
           ...(await describeSafe(outDir)),
         };
       } catch (err: any) {
+        codeLeftovers(outDir);
         return {
           success: false,
           error: err.message,
@@ -3981,6 +3991,7 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
         // unless allow_partial) — surface the summary so the caller sees what
         // was written and which fetches failed.
         const { outDir, summary } = collectOutputs(err.stdout);
+        codeLeftovers(outDir ?? outDirArg);
         return {
           success: false,
           partial_data: err.code === 2,
@@ -4328,7 +4339,9 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
         const dTime = ts.toISOString().slice(11, 19).replace(/:/g, "");
         if (isRemoteCall()) prepareRemoteRun();
         const dynOutDir = resolveReportPath(`reports/dynamic-${dDate}-${dTime}`);
-        const dynResult = await buildDynamicDossier(spec, { rows }).write(dynOutDir, { format, reportOnly });
+        let dynResult: Awaited<ReturnType<ReturnType<typeof buildDynamicDossier>["write"]>>;
+        try { dynResult = await buildDynamicDossier(spec, { rows }).write(dynOutDir, { format, reportOnly }); }
+        catch (e) { codeLeftovers(dynOutDir); throw e; }
         // Always-on bundle artifacts (manifest.sha256, <dir>.zip; xlsx if a report-table exists).
         if (format === "all") {
           const extras = writeReportExtras(dynOutDir);
@@ -4414,14 +4427,16 @@ export async function handleTool(name: string, args: Args): Promise<unknown> {
       const outDir = resolveReportPath(`reports/${report}-${date}-${time}`);
 
       const generated = await runReport({ report, scope, format, reportOnly, outDir, search });
-      return generated && typeof generated === "object" && !("error" in generated) ? { ...generated, ...(await describeSafe(outDir)) } : generated;
+      if (generated && typeof generated === "object" && !("error" in generated)) return { ...generated, ...(await describeSafe(outDir)) };
+      codeLeftovers(outDir);
+      return generated;
     }
 
     case "list_report_files": {
       const listed = listReportFiles(typeof args.dir === "string" && args.dir ? args.dir : undefined, hiddenFolders());
       return {
         ...listed,
-        ...(isRemoteCall() ? {
+        ...(isRemoteCall() && linksAllowed() ? {
           download_links: listed.files.slice(0, 25).map(f => ({ path: f.path, url: downloadUrl(f.path) })),
           link_expires_in_seconds: linkTtlSeconds(),
         } : {}),
@@ -5058,25 +5073,41 @@ handlerRegistrars.push((s) => s.setRequestHandler(ListToolsRequestSchema, async 
 // When MCP_HIDE_USERNAMES is on, codes in the caller's arguments become real names again, and every
 // result (text or JSON, errors included) is filtered before it leaves the server. See safety/hideUsernames.ts.
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+// Error text is free prose, so a learned name inside it is swept out too (the column and key coding does not reach it).
+const ERROR_FIELDS = new Set(["error", "message", "stderr", "stdout", "output_error", "warning", "warnings"]);
+const sweepAll = (v: unknown, sweep: (t: string) => string): unknown =>
+  typeof v === "string" ? sweep(v) : Array.isArray(v) ? v.map((x) => sweepAll(x, sweep))
+  : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, sweepAll(x, sweep)])) : v;
+const sweepErrorFields = (v: unknown, sweep: (t: string) => string): unknown =>
+  Array.isArray(v) ? v.map((x) => sweepErrorFields(x, sweep))
+  : v !== null && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) =>
+    [k, ERROR_FIELDS.has(k) ? sweepAll(x, sweep) : sweepErrorFields(x, sweep)])) : v;
 function filterUsernames(result: ToolResult, tool: string): ToolResult {
   const hider = sharedHider();
   hider.learnFromReports(reportsRoot());
   const filtered = result.content.map((part) => {
     if (part.type !== "text") return part;
     let parsed: unknown;
-    try { parsed = JSON.parse(part.text); } catch { return { ...part, text: hider.redactText(part.text) }; }
+    try { parsed = JSON.parse(part.text); } catch { return { ...part, text: result.isError ? hider.sweep(hider.redactText(part.text)) : hider.redactText(part.text) }; }
     // A non-text report file cannot be filtered, so it is not handed to the model.
     if (tool === "read_report_file" && (parsed as { encoding?: string })?.encoding === "base64") {
       return { ...part, text: "Error: this file is not plain text, so usernames in it cannot be hidden. Open it yourself instead." };
     }
-    return { ...part, text: JSON.stringify(hider.redact(parsed)) };
+    const redacted = hider.redact(parsed);
+    return { ...part, text: JSON.stringify(result.isError ? sweepAll(redacted, hider.sweep) : sweepErrorFields(redacted, hider.sweep)) };
   });
   return { ...result, content: filtered };
 }
 
 export const withHiddenUsernames = (inner: (req: any, extra: any) => Promise<ToolResult>) => async (req: any, extra: any): Promise<ToolResult> => {
   if (!hideUsernamesEnabled()) return inner(req, extra);
-  const restored = { ...req, params: { ...req.params, arguments: sharedHider().restore(req.params.arguments ?? {}) } };
+  const restoredArgs = sharedHider().restore(req.params.arguments ?? {});
+  // A code this server never issued (for example from before a restart) must not reach SimpleMDM or ITAM/DEX as if it were a name.
+  const stray = WRITE_TOOLS.has(req.params.name) ? sharedHider().unresolved(restoredArgs) : undefined;
+  if (stray) {
+    return { content: [{ type: "text", text: `Error: "${stray}" is a username code this server did not issue (codes change when the server restarts without MCP_HIDE_USERNAMES_KEY). List the people again and use a code from the new result. Nothing was changed.` }], isError: true };
+  }
+  const restored = { ...req, params: { ...req.params, arguments: restoredArgs } };
   return filterUsernames(await inner(restored, extra), req.params.name);
 };
 

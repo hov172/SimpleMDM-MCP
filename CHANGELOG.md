@@ -4,6 +4,15 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Fixed (hide usernames):** report files that cannot be coded by column are no longer passed through as they are. TSV files are coded by column, a list of names under a user key in JSON is coded, and `.txt`, `.log`, `.xml`, `.plist`, `.yaml`, `.mobileconfig` and JSON that does not parse have every learned name replaced by its code. Pages read with `read_report_file` follow the same rules.
+- **Fixed (hide usernames):** a report run that fails or times out now has its folder coded (audit, logs, inventory, `generate_report` and dynamic reports). Before, only a successful run was coded.
+- **Fixed (hide usernames):** names are saved to the private names file before any report file is rewritten, so a failed save no longer loses the real names.
+- **Fixed (hide usernames):** with hiding on and `MCP_HIDE_USERNAMES_FILES` off, no signed download links or archive are handed out, because they pointed at files with real names.
+- **Fixed (hide usernames):** a write tool given a username code this server did not issue is refused instead of sending the code to SimpleMDM.
+- **Changed (hide usernames):** a learned name inside an error message, or in the `error`, `message`, `stderr` or `stdout` fields of a result, is replaced by its code. This changes the old rule that free text in an error was left alone.
+
 ## [0.45.7] - 2026-12-16
 
 - **Fixed (hide usernames):** a CSV cell that spans several lines (a quoted cell with a line break) no longer shifts the coded column, so a username next to one is coded. CSV is now read record by record, and cells that are not coded are written back unchanged.

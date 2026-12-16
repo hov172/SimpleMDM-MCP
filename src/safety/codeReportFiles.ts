@@ -12,7 +12,9 @@ import { codeFields } from "./codeFields.js";
 import { NAMES_FILE, hideUsernamesEnabled, type UsernameHider } from "./hideUsernames.js";
 
 export { NAMES_FILE };
-const TEXT_EXTENSIONS = new Set([".md", ".txt", ".csv", ".tsv", ".json", ".html", ".htm", ".log"]);
+// Tables and keys are coded by column or key. Every other text type is swept for the names learned so far.
+const STRUCTURED_EXTENSIONS = new Set([".csv", ".tsv", ".md", ".json", ".html", ".htm"]);
+const SWEPT_EXTENSIONS = new Set([".txt", ".log", ".xml", ".plist", ".yaml", ".yml", ".mobileconfig"]);
 const NAMES_MODE = 0o600;
 // Documents and bundles cannot be coded or revealed, so they are removed. Other files (images, profiles) are left as they are.
 const REMOVED_EXTENSIONS = new Set([".pdf", ".docx", ".doc", ".xlsx", ".pptx", ".zip", ".gz", ".tgz", ".sha256"]);
@@ -21,6 +23,9 @@ const isConfigBackup = (dir: string): boolean => /^config-backup-/.test(basename
 
 export const hideFilesEnabled = (): boolean =>
   hideUsernamesEnabled() && /^(1|true|on|yes)$/i.test(process.env.MCP_HIDE_USERNAMES_FILES ?? "");
+
+/** Signed links and the archive hand out the raw files. With hiding on they are given out only when the files are coded too. */
+export const linksAllowed = (): boolean => !hideUsernamesEnabled() || hideFilesEnabled();
 
 export interface CodedFolder { coded: number; removed: string[] }
 
@@ -32,17 +37,26 @@ function files(dir: string, base = dir): string[] {
 export function codeReportFolder(dir: string, reportsRoot: string, hider: UsernameHider): CodedFolder {
   if (isConfigBackup(dir)) return { coded: 0, removed: [] };
   const all = files(dir);
-  const text = all.filter((f) => TEXT_EXTENSIONS.has(extname(f).toLowerCase()));
-  let coded = 0;
+  const extOf = (f: string): string => extname(f).toLowerCase();
+  // Tables and keys first, so the names they hold are learned before the free-text files are swept.
+  const text = [
+    ...all.filter((f) => STRUCTURED_EXTENSIONS.has(extOf(f))),
+    ...all.filter((f) => SWEPT_EXTENSIONS.has(extOf(f))),
+  ];
+  // Everything is worked out in memory and the names are saved before any file is rewritten: if saving fails,
+  // nothing has been changed, so no real name is lost.
+  const changes: Array<[string, string]> = [];
   for (const f of text) {
     const content = readFileSync(join(dir, f), "utf8");
-    const out = codeFields(content, extname(f), hider.codeName);
-    if (out !== content) { writeFileSync(join(dir, f), out); coded++; }
+    const out = codeFields(content, extOf(f), hider.codeName, hider.sweep);
+    if (out !== content) changes.push([f, out]);
   }
+  saveNames(reportsRoot, hider.names());
+  for (const [f, out] of changes) writeFileSync(join(dir, f), out);
+  const coded = changes.length;
   const removed = all.filter((f) => REMOVED_EXTENSIONS.has(extname(f).toLowerCase()));
   removed.forEach((f) => rmSync(join(dir, f), { force: true }));
   all.filter((f) => f.endsWith("manifest.csv")).forEach((m) => fixManifest(dir, m, new Set(removed)));
-  saveNames(reportsRoot, hider.names());
   return { coded, removed };
 }
 

@@ -370,13 +370,13 @@ export interface OutputDescription {
 }
 
 /** What a report tool returns about the folder it wrote: names, sizes and (for remote callers) links. */
-export async function describeOutput(outDir: string, { remote }: { remote: boolean }): Promise<OutputDescription> {
+export async function describeOutput(outDir: string, { remote, links = true }: { remote: boolean; links?: boolean }): Promise<OutputDescription> {
   const dir = confineToReports(outDir);
   const files: ReportFile[] = [];
   walk(dir, 0, files);
   const out: OutputDescription = { output_dir: relativeName(dir), output_files: files.slice(0, 200) };
   if (files.length > 200) out.output_files_truncated = true;
-  if (!remote) return out;
+  if (!remote || !links) return out; // names and sizes only: no signed links and no archive
   const real = files.filter(f => !f.path.endsWith(ARCHIVE_NAME));
   const totalBytes = real.reduce((sum, f) => sum + f.bytes, 0);
   if (real.length > ARCHIVE_THRESHOLD && totalBytes <= archiveLimitBytes()) {
