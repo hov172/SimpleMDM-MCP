@@ -156,3 +156,11 @@ test("device names stay readable inside report text, and the person's own name e
   assert.match(live.redact({ note: "Lab Bob Doe Mac was reset by Bob Doe" }).note, /^Lab Bob Doe Mac was reset by user-[0-9a-f]{8}$/);
   assert.doesNotMatch(h.redact({ x: "bdoe" }).x, /bdoe/, "a device named like a username is still coded");
 });
+
+test("learnDeviceNames keeps those device names readable in text, and a username-like one is still coded", () => {
+  const h = createUsernameHider(KEY);
+  h.redact({ username: "bdoe", full_name: "Bob Doe" });
+  assert.equal(h.learnDeviceNames(["Bob Doe - C02X-5001", "bdoe", "  ", "ab", "Bob Doe - C02X-5001"]), 2, "blank, short and repeated names are not new");
+  const out = h.redactText("| Bob Doe - C02X-5001 (C02X) | bdoe | Bob Doe |");
+  assert.match(out, /^\| Bob Doe - C02X-5001 \(C02X\) \| user-[0-9a-f]{8} \| user-[0-9a-f]{8} \|$/);
+});

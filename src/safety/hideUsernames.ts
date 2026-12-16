@@ -64,6 +64,8 @@ export interface UsernameHider {
   redactText(text: string): string;
   restore<T>(value: T): T;
   learnFromReports(root: string): void;
+  /** Keep these device names readable in text (a list loaded up front). Returns how many were new. */
+  learnDeviceNames(names: string[]): number;
   /** Every real name learned so far (first spelling seen). */
   names(): string[];
   /** The stable code for one name, remembered so it can be revealed later. */
@@ -204,6 +206,11 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     restore: <T>(value: T): T => mapStrings(value, (s) => s.replace(CODE_PATTERN, (code) => original.get(code) ?? code)) as T,
     names: () => [...original.values()],
     codeName: codePart,
+    learnDeviceNames(names) {
+      const before = deviceNames.size;
+      names.forEach(learnDevice);
+      return deviceNames.size - before;
+    },
     learnFromReports(root) {
       const now = Date.now();
       if (now - lastScanStart < SCAN_INTERVAL_MS) return;
