@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.44.0] - 2026-12-15
 
 - **Admin page:** the top bar shows the server's version (for example `v0.49.2`), read from the server with `MCP_ADMIN_TOKEN`. It is left out when the server does not report one, and only a value that looks like a version is shown.
 
