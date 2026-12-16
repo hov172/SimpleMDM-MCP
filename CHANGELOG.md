@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.45.8] - 2026-12-16
 
 - **Fixed (hide usernames):** report files that cannot be coded by column are no longer passed through as they are. TSV files are coded by column, a list of names under a user key in JSON is coded, and `.txt`, `.log`, `.xml`, `.plist`, `.yaml`, `.mobileconfig` and JSON that does not parse have every learned name replaced by its code. Pages read with `read_report_file` follow the same rules.
 - **Fixed (hide usernames):** a report run that fails or times out now has its folder coded (audit, logs, inventory, `generate_report` and dynamic reports). Before, only a successful run was coded.

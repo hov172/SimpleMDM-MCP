@@ -23,6 +23,7 @@ SimpleMDM MCP is an MCP (Model Context Protocol) server for [SimpleMDM](https://
 
 ## What's new
 
+- **0.45.8.** Hide usernames fails closed: more report file types are coded, links are not given out for uncoded files, a write with an unknown code is refused, and learned names are cleaned out of error messages. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.7.** Hide usernames covers every page of a report file and multiline CSV cells. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.6.** Hide usernames now codes only user fields and user columns; device names and other text are left as they are. See [hide-usernames](docs/hide-usernames.md).
 - **0.45.5.** The server loads the fleet's device names at startup, so device names stay readable in every report. See [hide-usernames](docs/hide-usernames.md).
