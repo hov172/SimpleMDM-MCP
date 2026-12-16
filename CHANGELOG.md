@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.45.5] - 2026-12-16
 
 - **Added (hide usernames):** the server loads the fleet's device names from SimpleMDM at startup and every 6 hours, so device names stay readable in report text even on report-only runs.
 
