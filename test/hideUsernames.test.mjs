@@ -121,3 +121,20 @@ test("first and last names become codes in place but ordinary words survive", ()
   assert.equal(out.note, "We will meet in May");
   assert.deepEqual(h.restore({ a: out.userFirstName }), { a: "Will" });
 });
+
+test("device names stay readable even when they hold a learned person's name", () => {
+  const h = createUsernameHider(KEY);
+  h.redact({ username: "bdoe", full_name: "Bob Doe" });
+  const out = h.redact({
+    data: [{ attributes: { name: "Bob Doe's iMac", serial_number: "C02X", model: "iMac20,1", username: "bdoe" } }],
+    rows: [{ ComputerName: "bdoe-laptop", user: "bdoe" }, { device_name: "Bob Doe Lab", hostname: "bdoe-mac" }],
+    group: { name: "Bob Doe" }, log: "Bob Doe logged in",
+  });
+  const d = out.data[0].attributes;
+  assert.equal(d.name, "Bob Doe's iMac");
+  assert.match(d.username, /^user-[0-9a-f]{8}$/, "the username on a device is still coded");
+  assert.equal(out.rows[0].ComputerName, "bdoe-laptop");
+  assert.match(out.rows[0].user, /^user-[0-9a-f]{8}$/);
+  assert.deepEqual([out.rows[1].device_name, out.rows[1].hostname], ["Bob Doe Lab", "bdoe-mac"]);
+  assert.doesNotMatch(JSON.stringify([out.group, out.log]), /Bob Doe/, "a name outside a device record is still coded");
+});

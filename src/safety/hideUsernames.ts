@@ -29,6 +29,9 @@ const HIDDEN_KEYS = new Set([
 // Parts of a name. Their value becomes a code where it stands, but is not searched for elsewhere, so a
 // first name such as "Will" or "May" does not turn ordinary words into codes.
 const NAME_PART_KEYS = new Set(["firstname", "lastname", "givenname", "surname", "userfirstname", "userlastname"]);
+// A device's own name is not a person: these keys are left readable, and so is `name` on a device record.
+const DEVICE_NAME_KEYS = new Set(["devicename", "computername", "hostname", "localhostname"]);
+const DEVICE_MARKER_KEYS = new Set(["serialnumber", "serial", "udid", "model", "modelid", "modelname"]);
 
 export const hideUsernamesEnabled = (): boolean => /^(1|true|on|yes)$/i.test(process.env.MCP_HIDE_USERNAMES ?? "");
 
@@ -135,13 +138,19 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mapStrings(v, fn)]));
   };
 
-  // Like mapStrings with sweep, but a name part under its own key becomes a code in place.
+  // Like mapStrings with sweep, but a name part under its own key becomes a code in place, and a device's own
+  // name is left readable (a device record is one with a serial number, UDID or model).
   const redactValue = (value: unknown): unknown => {
     if (typeof value === "string") return sweep(value);
     if (Array.isArray(value)) return value.map(redactValue);
     if (value === null || typeof value !== "object") return value;
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) =>
-      [k, typeof v === "string" && NAME_PART_KEYS.has(normalizeKey(k)) ? codePart(v) : redactValue(v)]));
+    const entries = Object.entries(value as Record<string, unknown>);
+    const isDevice = entries.some(([k]) => DEVICE_MARKER_KEYS.has(normalizeKey(k)));
+    return Object.fromEntries(entries.map(([k, v]) => {
+      const key = normalizeKey(k);
+      if (typeof v === "string" && (DEVICE_NAME_KEYS.has(key) || (isDevice && key === "name"))) return [k, v];
+      return [k, typeof v === "string" && NAME_PART_KEYS.has(key) ? codePart(v) : redactValue(v)];
+    }));
   };
 
   function scan(dir: string, depth: number): void {
