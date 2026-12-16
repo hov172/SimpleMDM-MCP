@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Changed (coded report files):** only the username and full-name columns (and email, login and name-part columns) are coded, in CSV, Markdown and HTML tables and JSON keys. Device names, app names and other text stay as they are, so ordinary words that match an account name are no longer coded in the files.
+
 ## [0.45.1] - 2026-12-16
 
 - **Fixed (coded report files):** `manifest.csv` no longer lists removed files, and its sizes and hashes now match the coded files. Only documents and bundles (PDF, Word, Excel, PowerPoint, zip, tar.gz, `manifest.sha256`) are removed; other files are left alone. A `config-backup-*` folder is restore data and is never rewritten or emptied.

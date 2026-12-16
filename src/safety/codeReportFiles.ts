@@ -1,5 +1,5 @@
-// Opt-in (MCP_HIDE_USERNAMES_FILES, with MCP_HIDE_USERNAMES): once a report is finished, its text files are
-// rewritten with codes instead of names, so the folder is safe to pass around. PDF and Word copies cannot be
+// Opt-in (MCP_HIDE_USERNAMES_FILES, with MCP_HIDE_USERNAMES): once a report is finished, the username and
+// full-name cells in its text files are rewritten as codes (device names and other text are left alone), so the folder is safe to pass around. PDF and Word copies cannot be
 // coded or revealed, so they are removed. The real names go to a private file (never listed or served) so the
 // reveal script can still turn codes back into people.
 // ponytail: names only, same limits as the live filter; a name the filter never learned stays in the file.
@@ -8,6 +8,7 @@ import { appendFileSync, statSync, chmodSync, existsSync, readFileSync, readdirS
 import { basename, dirname, extname, join, relative } from "node:path";
 import { toCsv } from "../reports/engine/csv.js";
 import { MANIFEST_COLUMNS, sha256 } from "../reports/engine/manifest.js";
+import { codeFields } from "./codeFields.js";
 import { NAMES_FILE, hideUsernamesEnabled, type UsernameHider } from "./hideUsernames.js";
 
 export { NAMES_FILE };
@@ -32,12 +33,10 @@ export function codeReportFolder(dir: string, reportsRoot: string, hider: Userna
   if (isConfigBackup(dir)) return { coded: 0, removed: [] };
   const all = files(dir);
   const text = all.filter((f) => TEXT_EXTENSIONS.has(extname(f).toLowerCase()));
-  // Learn from every file first, so a name in one file is also caught in the others.
-  const contents = new Map(text.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
-  contents.forEach((c) => hider.redactText(c));
   let coded = 0;
-  for (const [f, content] of contents) {
-    const out = hider.redactText(content);
+  for (const f of text) {
+    const content = readFileSync(join(dir, f), "utf8");
+    const out = codeFields(content, extname(f), hider.codeName);
     if (out !== content) { writeFileSync(join(dir, f), out); coded++; }
   }
   const removed = all.filter((f) => REMOVED_EXTENSIONS.has(extname(f).toLowerCase()));

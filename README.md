@@ -767,7 +767,7 @@ Start with read-only. Add write permissions only if you need them, and only for 
 | `MCP_ADOPT_TOKENS` | HTTP mode, once | — | `1` on the first start with accounts, to copy `MCP_HTTP_TOKENS` into the account store. Unset it afterwards, together with `MCP_HTTP_TOKENS`. |
 | `MCP_HIDE_USERNAMES` | No | unset | `1` hides usernames from the AI: user fields become codes like `user-7f3a09bc` and learned names are replaced everywhere in results. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
 | `MCP_HIDE_USERNAMES_KEY` | No | random per start | Key the codes are built from. Set a fixed long random value to keep codes the same across restarts. Keep it as private as the admin token. |
-| `MCP_HIDE_USERNAMES_FILES` | No | off | Also write codes, not names, into report files the server builds; PDF and Word copies are removed. Needs `MCP_HIDE_USERNAMES`. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
+| `MCP_HIDE_USERNAMES_FILES` | No | off | Also write codes, not names, in the username and full-name columns of report files the server builds; PDF and Word copies are removed. Needs `MCP_HIDE_USERNAMES`. See [`docs/hide-usernames.md`](docs/hide-usernames.md). |
 | `MCP_ADMIN_TOKEN` | HTTP mode, optional | — | Admin secret (32+ chars). Enables `/admin/accounts`, `/admin/settings` and (only with `MCP_CREDENTIAL_STORE=1`) `/admin/credentials`, and makes the admin page keep the people list on the server. Guard it like the admin page. |
 | `MCP_ACCOUNTS_FILE` | No | `reports/.accounts.json` | Where the server keeps its people list (token hashes). If it sits inside `reports/`, the report tools hide it under whatever name you give it. |
 | `PORT` | No | `8080` | Listen port in HTTP mode. |

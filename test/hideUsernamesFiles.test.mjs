@@ -16,7 +16,10 @@ function sample() {
   const dir = join(root, "inventory-1");
   mkdirSync(join(dir, "sub"), { recursive: true });
   writeFileSync(join(dir, "users.csv"), "serial,username,full_name\nC02X,bdoe,Bob Doe\n");
-  writeFileSync(join(dir, "sub", "report.md"), "# Report\nBob Doe (bdoe) has 3 apps.\n");
+  writeFileSync(join(dir, "sub", "report.md"), "# Report\n\n| serial | username | note |\n| --- | --- | --- |\n| C02X | bdoe | ok |\n\nBob Doe's iMac has 3 apps.\n");
+  writeFileSync(join(dir, "devices.csv"), 'serial,name,username\nC02X,Bob Doe\'s iMac,bdoe\n');
+  writeFileSync(join(dir, "report.html"), "<table><thead><tr><th>serial</th><th>username</th></tr></thead><tbody><tr><td>C02X</td><td>bdoe</td></tr></tbody></table><p>Bob Doe's iMac</p>");
+  writeFileSync(join(dir, "data.json"), JSON.stringify({ device: "Bob Doe's iMac", owner: { username: "bdoe", full_name: "Bob Doe" } }));
   writeFileSync(join(dir, "report.pdf"), "%PDF Bob Doe");
   writeFileSync(join(dir, "report.docx"), "PK Bob Doe");
   return { root, dir };
@@ -37,10 +40,13 @@ test("the setting needs hide usernames on as well", () => {
 test("text files get codes, PDF and Word copies are removed, and the names are kept in a private file", () => {
   const { root, dir } = sample();
   const result = codeReportFolder(dir, root, createUsernameHider(KEY));
-  assert.deepEqual({ coded: result.coded, removed: result.removed.sort() }, { coded: 2, removed: ["report.docx", "report.pdf"] });
-  const csv = readFileSync(join(dir, "users.csv"), "utf8"), md = readFileSync(join(dir, "sub", "report.md"), "utf8");
-  assert.doesNotMatch(csv + md, /bdoe|Bob Doe/i);
-  assert.match(csv, /user-[0-9a-f]{8}/);
+  assert.deepEqual({ coded: result.coded, removed: result.removed.sort() }, { coded: 5, removed: ["report.docx", "report.pdf"] });
+  const read = f => readFileSync(join(dir, f), "utf8");
+  for (const f of ["users.csv", "devices.csv", "sub/report.md", "report.html", "data.json"]) {
+    assert.doesNotMatch(read(f).replace(/Bob Doe's iMac/g, ""), /bdoe|Bob Doe/i, `${f} has no username or full name`);
+    assert.match(read(f), /user-[0-9a-f]{8}/, `${f} has a code`);
+  }
+  for (const f of ["devices.csv", "sub/report.md", "report.html", "data.json"]) assert.match(read(f), /Bob Doe's iMac/, `${f} keeps the device name`);
   assert.equal(existsSync(join(dir, "report.pdf")), false);
   const names = readFileSync(join(root, NAMES_FILE), "utf8");
   assert.match(names, /Bob Doe/); assert.match(names, /bdoe/);
@@ -121,4 +127,23 @@ test("only document and bundle files are removed; other files are left alone", (
   const result = codeReportFolder(dir, root, createUsernameHider(KEY));
   assert.deepEqual(result.removed.sort(), ["bundle.zip", "manifest.sha256", "report.docx", "report.pdf", "sheet.xlsx", "slides.pptx"]);
   assert.equal(existsSync(join(dir, "chart.png")), true);
+});
+
+test("only username and full-name columns are coded: device names and ordinary words stay readable", () => {
+  const { root } = sample();
+  const dir = join(root, "inventory-3"); mkdirSync(dir);
+  writeFileSync(join(dir, "users.csv"), "serial,username,full_name\nC02X,user,Local User\n");
+  writeFileSync(join(dir, "apps.csv"), "serial,app_name,assignment_group\nC02X,user guide,user accounts\n");
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  assert.equal(readFileSync(join(dir, "apps.csv"), "utf8"), "serial,app_name,assignment_group\nC02X,user guide,user accounts\n");
+  assert.doesNotMatch(readFileSync(join(dir, "users.csv"), "utf8").split("\n")[1], /Local User|,user,/);
+});
+
+test("quoted cells, commas and line endings survive coding", () => {
+  const { root } = sample();
+  const dir = join(root, "inventory-4"); mkdirSync(dir);
+  writeFileSync(join(dir, "users.csv"), 'serial,device,username,full_name\r\nC02X,"Lab, 2",bdoe,"Doe, Bob"\r\n');
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  const out = readFileSync(join(dir, "users.csv"), "utf8");
+  assert.match(out, /^serial,device,username,full_name\r\nC02X,"Lab, 2",user-[0-9a-f]{8},user-[0-9a-f]{8}\r\n$/);
 });
