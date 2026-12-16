@@ -168,3 +168,4 @@ textarea { font-family: var(--mono); font-size: .82rem; line-height: 1.6; resize
 .people .detail { flex: 1; min-width: 0; color: var(--muted); font-size: .8rem; }
 .people li.file-row { padding-left: 2.75rem; font-size: .85rem; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.chip[hidden] { display: none; }

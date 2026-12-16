@@ -702,6 +702,10 @@
       key = await signIn();
       const status = await api("GET", "/api/status");
       $("app-name").textContent = status.app;
+      if (status.serverVersion) {
+        $("server-version").textContent = `v${status.serverVersion}`;
+        $("server-version").hidden = false;
+      }
       renderIdle(await api("GET", "/api/idle"));
       if (status.fly === false) {
         // Connected by URL, not to a Fly app: only people can be managed here.

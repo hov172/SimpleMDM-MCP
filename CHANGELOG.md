@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Admin page:** the top bar shows the server's version (for example `v0.49.2`), read from the server with `MCP_ADMIN_TOKEN`. It is left out when the server does not report one, and only a value that looks like a version is shown.
+
 ## [0.43.2] - 2026-12-15
 
 - Docs only: the README admin-page paragraph now describes the saved Idle timeout card, and the hide-usernames guide lists `user_first_name` and `user_last_name`.

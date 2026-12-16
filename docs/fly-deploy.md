@@ -285,7 +285,7 @@ FLY_APP=<your-app> node scripts/admin-ui.mjs      # opens the page; add --no-ope
 
 *Demo data: the people (alice, bob, carol, dave) are made up. See the [README](../README.md#start-the-admin-page) for more screenshots.*
 
-**On Fly, start the page with `FLY_APP` and `MCP_ADMIN_TOKEN` together, and leave `MCP_SERVER_URL` out.** With both set, the people list comes from the server and everything else (the tool lists, limits, storage and logs, and whether the SimpleMDM key is set) goes through `fly`.
+**On Fly, start the page with `FLY_APP` and `MCP_ADMIN_TOKEN` together, and leave `MCP_SERVER_URL` out.** With both set, the people list comes from the server and everything else (the tool lists, limits, storage and logs, and whether the SimpleMDM key is set) goes through `fly`. The top bar also shows the server's version, read from the server with `MCP_ADMIN_TOKEN`.
 
 ```bash
 read -rs MCP_ADMIN_TOKEN && export MCP_ADMIN_TOKEN

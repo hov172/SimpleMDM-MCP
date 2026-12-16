@@ -317,6 +317,54 @@ test("idle time needs the admin key", async () => {
   } finally { await admin.close(); }
 });
 
+// A stand-in for the real server's admin endpoints: a people list, and /admin/settings with whatever the test supplies.
+async function startFakeAdminServer(settingsReply) {
+  const server = createHttpServer((q, r) => {
+    const route = q.url === "/admin/accounts" ? [200, "application/json", JSON.stringify({ accounts: [] })]
+      : q.url === "/admin/settings" ? settingsReply : [404, "text/plain", "not found"];
+    r.writeHead(route[0], { "content-type": route[1] }); r.end(route[2]);
+  });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  return { server, url: `http://127.0.0.1:${server.address().port}` };
+}
+
+test("status carries the server's version, read from /admin/settings", async () => {
+  const fake = await startFakeAdminServer([200, "application/json", JSON.stringify({ settings: {}, effective: { version: "1.2.3" } })]);
+  const { admin, call } = await start({ adminToken: "x".repeat(40), serverUrl: fake.url });
+  try {
+    const status = (await call("GET", "/api/status")).json();
+    assert.equal(status.serverVersion, "1.2.3");
+    assert.deepEqual(status.users, [], "the people list still loads");
+  } finally { await admin.close(); fake.server.close(); }
+});
+
+test("a server that does not report a usable version leaves it out, and the page still loads", async () => {
+  const replies = [
+    [404, "text/plain", "not found"],                                                                              // an older server
+    [200, "text/html", "<html>sign in</html>"],                                                                    // a proxy page
+    [200, "application/json", JSON.stringify({ settings: {}, effective: {} })],                                    // no version field
+    [200, "application/json", JSON.stringify({ settings: {}, effective: { version: "<img src=x onerror=1>" } })],  // not a version: never shown
+    [200, "application/json", JSON.stringify({ settings: {}, effective: { version: "1".repeat(200) } })],          // absurdly long
+  ];
+  for (const reply of replies) {
+    const fake = await startFakeAdminServer(reply);
+    const { admin, call } = await start({ adminToken: "x".repeat(40), serverUrl: fake.url });
+    try {
+      const res = await call("GET", "/api/status");
+      assert.equal(res.status, 200, `status for ${reply[2].slice(0, 30)}`);
+      assert.equal(res.json().serverVersion, undefined, `version dropped for ${reply[2].slice(0, 30)}`);
+    } finally { await admin.close(); fake.server.close(); }
+  }
+});
+
+test("the page has a place to show the server version", async () => {
+  const { admin, call } = await start();
+  try {
+    assert.match((await call("GET", "/", { key: "" })).text, /id="server-version"/);
+    assert.match((await call("GET", "/app.js", { key: "" })).text, /serverVersion/);
+  } finally { await admin.close(); }
+});
+
 test("rejects oversized request bodies", async () => {
   const { admin, call } = await start();
   try {

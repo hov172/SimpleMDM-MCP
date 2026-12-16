@@ -31,6 +31,7 @@ import { registryLocationProblem } from "./registry-location.mjs";
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/; // no leading "-": a name must never read as a flag
 const APP_PATTERN = /^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$/;
 const TOOL_PATTERN = /^[a-z0-9_*]{1,80}$/;
+const SERVER_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][0-9A-Za-z.-]{1,30})?$/; // what the server calls itself; anything else is not shown
 const MAX_TOOL_PATTERNS = 300;
 const MAX_STARS = 6;
 const MAX_PATH_LENGTH = 500;
@@ -648,6 +649,17 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
     if (status !== 200 || !Array.isArray(data.accounts)) throw new HttpError(502, "The server could not list its people. Try again in a moment.");
     return data.accounts.map(a => a.name);
   };
+  // The server's own version, from the same settings answer the "Server" card uses. It is only a label, so
+  // a missing, odd or unreachable answer just leaves it out: it must never stop the page from loading.
+  const remoteVersion = async () => {
+    try {
+      const { status, data } = await callAdmin("GET", "/admin/settings");
+      const version = data?.effective?.version;
+      return status === 200 && typeof version === "string" && SERVER_VERSION.test(version) ? version : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const remoteAdd = async name => {
     if (typeof name !== "string" || !NAME_PATTERN.test(name)) return { status: 400, body: { error: "Name must be letters, digits, - or _ (max 32)." } };
     const { status, data } = await callServer("POST", "", { name });
@@ -934,7 +946,8 @@ export function createAdminServer({ app, flyBin = "fly", legacyPeople = process.
     }
     if (!app && FLY_ONLY.test(path)) return { status: 404, body: { error: "That needs a Fly app. This page is connected to a server by URL, so it can only manage people." } };
     if (remote && req.method === "GET" && path === "/api/status") {
-      return { status: 200, body: { app: app || new URL(serverUrl).host, fly: Boolean(app), users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false } };
+      const serverVersion = await remoteVersion();
+      return { status: 200, body: { app: app || new URL(serverUrl).host, fly: Boolean(app), users: await remoteNames(), serverAccounts: true, canBrowse: false, canLoad: false, ...(serverVersion ? { serverVersion } : {}) } };
     }
     if (remote && req.method === "GET" && path === "/api/users") return { status: 200, body: { users: await remoteNames() } };
     if (remote && path === "/api/accounts/export" && req.method === "GET") {
