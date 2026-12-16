@@ -19,7 +19,7 @@ MCP client --HTTP /mcp--> src/httpTransport.ts --+          |
 | Area | Where | Notes |
 |---|---|---|
 | Tool registry and dispatch | `src/index.ts` | `TOOLS` (205 static tools), `handleTool`, resources, prompts, the read cache, the tool allow and deny lists. |
-| Hide usernames | `src/safety/hideUsernames.ts`, wrapped around the tool-call handler in `src/index.ts`; `scripts/reveal-usernames.mjs` | Replaces usernames in every tool result with stable codes (keyed hash) and learned names everywhere in the text; turns codes in arguments back into names. The reveal script runs on the operator's computer. See [`hide-usernames.md`](hide-usernames.md). |
+| Hide usernames | `src/safety/hideUsernames.ts`, wrapped around the tool-call handler in `src/index.ts`; `scripts/reveal-usernames.mjs` | Replaces usernames in every tool result with stable codes (keyed hash) and nothing else (device names and other text are left as they are); turns codes in arguments back into names. The reveal script runs on the operator's computer. See [`hide-usernames.md`](hide-usernames.md). |
 | Write gate | `src/safety/tiers.ts`, `confirm.ts`, `audit.ts` | Tiers, single-use confirm tokens (bound to the tool, the arguments and the account), and the JSONL audit log. See [`write-safety.md`](write-safety.md). |
 | SimpleMDM client | `src/simplemdm-client.ts` | Basic auth, timeout and retry. A POST or PATCH is not repeated after a timeout or a 5xx. |
 | MunkiReport and findings | `src/munkiReportClient.ts`, `src/findings/` | Read tools, plus the middleware that publishes findings. See [`findings-middleware.md`](findings-middleware.md). |

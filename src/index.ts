@@ -5073,31 +5073,8 @@ function filterUsernames(result: ToolResult, tool: string): ToolResult {
   return { ...result, content: filtered };
 }
 
-// The fleet's device names are loaded up front too, so a device name stays readable in report text even when
-// the report did not write a devices.csv. The list comes from the device cache, so a refresh is cheap.
-const DEVICE_NAMES_REFRESH_MS = 6 * 60 * 60 * 1000;
-const DEVICE_NAMES_WAIT_MS = 15_000;
-let deviceNames: Promise<void> | undefined;
-let deviceNamesAt = 0;
-export function loadDeviceNames(): Promise<void> {
-  if (!hideUsernamesEnabled()) return Promise.resolve();
-  if (deviceNames && Date.now() - deviceNamesAt < DEVICE_NAMES_REFRESH_MS) return deviceNames;
-  deviceNamesAt = Date.now();
-  deviceNames = collectDevices()
-    .then((devices) => {
-      const names = devices.flatMap((d) => (typeof d.attributes?.name === "string" ? [d.attributes.name] : []));
-      console.error(`[hide-usernames] kept ${sharedHider().learnDeviceNames(names)} new device name(s) readable from ${devices.length} device(s)`);
-    })
-    .catch((e) => {
-      deviceNamesAt = 0; // try again on the next call
-      console.error(`[hide-usernames] could not load the device names: ${formatError(e)}`);
-    });
-  return deviceNames;
-}
-
 export const withHiddenUsernames = (inner: (req: any, extra: any) => Promise<ToolResult>) => async (req: any, extra: any): Promise<ToolResult> => {
   if (!hideUsernamesEnabled()) return inner(req, extra);
-  await Promise.race([loadDeviceNames(), new Promise<void>((done) => setTimeout(done, DEVICE_NAMES_WAIT_MS).unref())]);
   const restored = { ...req, params: { ...req.params, arguments: sharedHider().restore(req.params.arguments ?? {}) } };
   return filterUsernames(await inner(restored, extra), req.params.name);
 };

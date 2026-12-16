@@ -73,7 +73,8 @@ test("the names file is never listed, and a fresh hider learns from it", () => {
   assert.equal(listReportFiles().files.some(f => f.path.includes("hidden-names")), false);
   const fresh = createUsernameHider(KEY);
   fresh.learnFromReports(root);
-  assert.doesNotMatch(fresh.redactText("Bob Doe logged in as bdoe"), /Bob Doe|bdoe/);
+  const code = createUsernameHider(KEY).redact({ username: "bdoe" }).username;
+  assert.equal(fresh.restore({ a: code }).a, "bdoe");
 });
 
 test("the reveal script turns codes back into names using the names file", () => {

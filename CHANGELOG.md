@@ -4,6 +4,11 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Changed (hide usernames):** only user fields and user columns are coded now (username, login, email, full name, owner and so on; JSON keys and CSV, Markdown and HTML table columns). Device names, app and group names, log lines and other text are no longer swept for learned names. A username in free text or in an unusual column such as an SQL alias is not hidden.
+- **Removed:** the startup load of device names (no longer needed).
+
 ## [0.45.5] - 2026-12-16
 
 - **Added (hide usernames):** the server loads the fleet's device names from SimpleMDM at startup and every 6 hours, so device names stay readable in report text even on report-only runs.

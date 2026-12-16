@@ -1,6 +1,6 @@
 # Hiding usernames from the AI
 
-`MCP_HIDE_USERNAMES=1` keeps people's names away from Claude (or any other AI client). The server filters every tool result before it leaves: user fields become stable codes such as `user-7f3a09bc`, and any name the server has seen is replaced everywhere else in the text too. Your own copies of reports keep the real names, and a small script turns codes back into names on your computer.
+`MCP_HIDE_USERNAMES=1` keeps people's names away from Claude (or any other AI client). The server filters every tool result before it leaves: user fields become stable codes such as `user-7f3a09bc`, and nothing else is changed: device names, app and group names and free text stay as they are. Your own copies of reports keep the real names, and a small script turns codes back into names on your computer.
 
 It is off unless you turn it on.
 
@@ -68,16 +68,14 @@ After (what Claude receives):
 [{ "attributes": { "username": "user-7f3a09bc", "full_name": "user-c41e5d02", "email": "user-90ab3c17" } }]
 ```
 
-**A second pass hides learned names everywhere else.** Once a name has appeared in a user field, it is replaced wherever it shows up in any later result: device names, log lines, error messages, report text.
+**Only user fields are coded.** A name in any other field, in a log line, an error message, a device name or an app or group name is left as it is. Tables inside report text (Markdown, CSV and HTML) are coded by column: only a column named like a user field (`username`, `full_name`, `email`, `owner` and so on) changes.
 
 ```text
-Before: "Jane Smith's MacBook enrolled; login by jsmith at 9am"
-After:  "user-c41e5d02's MacBook enrolled; login by user-7f3a09bc at 9am"
+Before: | device | owner |  ->  | Jane Smith's MacBook | jsmith |
+After:  | device | owner |  ->  | Jane Smith's MacBook | user-7f3a09bc |
 ```
 
-A longer word that merely contains a name is left alone (`jsmithson` stays). Names shorter than three characters are not learned, so ordinary words survive. An email also hides its part before the `@`, and a `DOMAIN\login` also hides the bare login.
-
-**First and last names.** A value under `first_name`, `last_name`, `user_first_name`, `user_last_name`, `given_name` or `surname` becomes a code where it stands (and turns back into the name in your later requests), but it is not searched for elsewhere. A first name such as "Will" or "May" would otherwise turn ordinary words into codes.
+A value shorter than three characters is left alone, so ordinary words survive.
 
 **Counting still works.** Because a code is stable, Claude can say "`user-7f3a09bc` has three devices" or "these two Macs share a user".
 
@@ -88,24 +86,14 @@ A longer word that merely contains a name is left alone (`jsmithson` stays). Nam
 - **Reports the server builds** (inventory, audits, logs) keep the real names in their files, unless you turn on `MCP_HIDE_USERNAMES_FILES` (see below). Only what is sent back to Claude is filtered: the summary, the first part of `report.md`, and anything read with `read_report_file`.
 - **Open the real report yourself** from the `reports/` folder or the download link. It never passes through Claude. Ask for the format by name: *"run the inventory report as a PDF"*.
 - **`read_report_file` refuses non-text files** (PDF, Word, spreadsheets) while the setting is on, because names inside them cannot be hidden. Text and CSV files are filtered.
-- **Device names are not hidden.** A device's own name (`name` on a record with a serial number, UDID or model, and `device_name`, `computer_name`, `hostname`) is left readable, even if it holds a person's name such as `Jane's MacBook`. The `username` and full-name fields on the same device are still coded. Device names are also left readable inside report text and other text: a device name the server has seen (from a device record, or the report's `devices.csv`) is kept as written wherever it appears, while a person's name outside it is still coded. A device named exactly like a known username is not kept. When hiding is on, the server also loads the fleet's device names from SimpleMDM at startup (and every 6 hours), so a device name stays readable even in a report-only run that writes no `devices.csv`. The first results after a restart wait up to 15 seconds for that list; if the call fails, it is tried again on the next request and device names are coded until then. A name that appears in free text or a non-device record is still coded.
+- **Device names are not hidden.** Neither are app names, group names or any other text. Only the user fields and user columns above are coded, in what Claude sees and, with `MCP_HIDE_USERNAMES_FILES`, in the report files.
 - **Coded report files (opt-in).** With `MCP_HIDE_USERNAMES_FILES=1` the server rewrites each new report's files so the **username and full-name columns** (and email, login and name-part columns) hold codes. This covers CSV files, Markdown and HTML tables, and JSON keys, found by their column or key name. Device names, app names and all other text are left as they are, so a device named after a person still shows that name. PDF, Word, Excel and PowerPoint files, zip and tar.gz bundles and `manifest.sha256` are removed from the folder, because they cannot be coded or revealed, and `manifest.csv` is rewritten to list only what is left, with matching sizes and hashes (other files are left alone, and a `config-backup-*` folder is never touched, because it is restore data). If coding fails, the report is not listed at all. The reveal script turns codes back into names using `hidden-names.txt`, a private file in the reports folder that is never listed, downloaded or read through `read_report_file`. Reports made before you turned it on do not change. On Fly, the admin page's **Report files** switch (in the **Hide usernames from Claude** card) sets the secret. Limit: a name written in free text, outside those columns, is not found. What Claude sees through the tools is still filtered everywhere, including inside device names.
 - **A PDF that Claude writes itself** (for example *"make a PDF of this"*) contains codes, not names, because that is all Claude saw. Use the reveal script on the source text, or ask for the server's report tool instead.
 - **Skip user data entirely** with `no_users: true` on the `run_inventory_report` tool (ask Claude: *"run the inventory report without users"*), or `--no-users` on the command line (`node dist/reports/cli.js inventory --no-users`). No usernames are fetched and no `users.csv` is written. A search that uses a user term then errors. Without it, the per-device `users.csv` is written to disk and filtered on its way to Claude.
 
 ## Device names that contain a person's name
 
-Devices are often named after their owner ("Jane's MacBook"). `no_users` skips user accounts but **does not touch device names**, so the report files on the server (`devices.csv`, the PDF, Word and HTML copies) still show them. What Claude sees is covered by the second pass: once the server has learned a person from a user field, that name is replaced with a code inside device names too.
-
-**Check a report without reading anyone's name.** Make the server learn the devices' users first (call `get_device_users` on the devices, or run a report without `no_users` so its `users.csv` is learned), then read the report's `devices.csv` through `read_report_file` and look only at the *shape* of each name, with letters as `a`/`A` and digits as `9`:
-
-```text
-device name shape: <CODE> Aaaaaa Aaaaaaa      one person code in the name
-device name shape: <CODE>’a aAaa (9)          a possessive, like "Jane's iPad (2)"
-device name shape: AAA-9999                   an asset-tag style name, no person
-```
-
-A `<CODE>` means the name matched a known user's username or full name. Limits: it only catches people the server has already learned (a person who has not passed through a user lookup since the last restart looks like an ordinary word), and the real names remain in the files on disk.
+Devices are often named after their owner ("Jane's MacBook"). They are left as they are, both in what Claude sees and in the report files on the server. If you do not want a person's name in a device name, rename the device (below).
 
 **Rename devices to asset tags.** The `update_device` tool sets two things, and they are not the same:
 
@@ -180,11 +168,9 @@ Run it yourself in a terminal, not through Claude. `-e MCP_HIDE_USERNAMES_KEY` w
 
 ## Limits
 
-- A name is only hidden outside user fields **after** it has appeared in one. "Jane's MacBook" is only caught once Jane's record has passed through since the last restart. The learned names live in memory only.
+- Only user fields and user columns are coded. A username written in free text, in a log line, or in a column with an unusual name (an SQL alias such as `AS "Admin Account"`) is **not** hidden.
 - Anything you type into the chat has already gone to the AI provider.
 - Non-text report files cannot be filtered, so `read_report_file` refuses them.
-- Free-text names that are never in a user field (a first name alone, a nickname) are not caught.
-- Device names that contain a person's name stay unchanged in the report files on disk; see [Device names that contain a person's name](#device-names-that-contain-a-persons-name).
 - It is a privacy filter on results, not a guarantee. Check the output of the tools you rely on (below).
 
 ## Check that it works

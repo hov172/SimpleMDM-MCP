@@ -17,34 +17,27 @@ test("replaces user fields with the same stable code every time", () => {
   assert.equal(b.username, a.data[0].attributes.username, "case-insensitive and stable");
 });
 
-test("second pass hides learned names inside free text and other fields", () => {
+test("only user fields are coded: names in other fields and free text are left alone", () => {
   const h = createUsernameHider(KEY);
-  h.redact({ username: "jsmith", full_name: "Jane Smith" });
-  const out = h.redact({ name: "Jane Smith's MacBook", log: "login by jsmith at 9am; jsmithson is someone else" });
-  assert.doesNotMatch(JSON.stringify(out), /Jane Smith|by jsmith/);
-  assert.match(out.log, /jsmithson/, "a longer word is left alone");
+  const out = h.redact({ username: "jsmith", full_name: "Jane Smith", name: "Jane Smith's MacBook", log: "login by jsmith at 9am", group: "jsmith lab" });
+  assert.match(out.username, /^user-[0-9a-f]{8}$/);
+  assert.match(out.full_name, /^user-[0-9a-f]{8}$/);
+  assert.equal(out.name, "Jane Smith's MacBook");
+  assert.equal(out.log, "login by jsmith at 9am");
+  assert.equal(out.group, "jsmith lab");
 });
-
-test("redacts plain text and learns CSV columns", () => {
+test("plain text: only the user columns of a table are coded", () => {
   const h = createUsernameHider(KEY);
-  h.redactText("serial,device,username,full_name\nC02X,Mac1,bdoe,Bob Doe\n");
-  assert.doesNotMatch(h.redactText("Bob Doe uses bdoe"), /Bob|bdoe/);
+  const csv = h.redactText("serial,device,username,full_name\nC02X,Mac1,bdoe,Bob Doe\n");
+  assert.match(csv, /^serial,device,username,full_name\nC02X,Mac1,user-[0-9a-f]{8},user-[0-9a-f]{8}\n$/);
+  assert.equal(h.redactText("Bob Doe uses bdoe"), "Bob Doe uses bdoe", "free text is left alone");
 });
-
 test("restore turns a code in arguments back into the real name", () => {
   const h = createUsernameHider(KEY);
   const code = h.redact({ username: "jsmith" }).username;
   assert.deepEqual(h.restore({ search: code, n: 3 }), { search: "jsmith", n: 3 });
 });
 
-test("learns usernames from report users.csv files on disk", () => {
-  const root = mkdtempSync(join(tmpdir(), "hide-"));
-  mkdirSync(join(root, "run1"));
-  writeFileSync(join(root, "run1", "users.csv"), 'serial,device,username,full_name,matched\nC1,M1,"kdoe","Kim, Doe",\n');
-  const h = createUsernameHider(KEY);
-  h.learnFromReports(root);
-  assert.doesNotMatch(h.redactText("kdoe and Kim, Doe"), /kdoe|Kim/);
-});
 
 test("short or empty values are not learned, so ordinary words survive", () => {
   const h = createUsernameHider(KEY);
@@ -84,8 +77,8 @@ test("wrapper hides names in results, errors and plain text, and restores codes 
     assert.deepEqual(seen, ["wanderson"], "the tool receives the real name");
 
     const err = await call("get_device", {}, async () => ({ content: [{ type: "text", text: "Error: no device for wanderson" }], isError: true }));
-    assert.doesNotMatch(asText(err), /wanderson/);
     assert.equal(err.isError, true);
+    assert.match(asText(err), /wanderson/, "free text such as an error message is left alone");
 
     const file = await call("read_report_file", {}, async () => ({ content: [{ type: "text", text: JSON.stringify({ encoding: "base64", content: "AAAA" }) }] }));
     assert.match(asText(file), /not plain text/);
@@ -105,14 +98,13 @@ test("directory-attribute login columns are hidden", () => {
   assert.equal(out.rows[0].domain, "ADMIN", "the domain itself is not a person");
 });
 
-test("a DOMAIN\\login also hides the bare login elsewhere", () => {
+test("a DOMAIN\\login in a user field is coded and restores to the same text", () => {
   const h = createUsernameHider(KEY);
-  h.redact({ username: "ADMIN\\jdoe" });
-  const out = h.redactText("jdoe signed in; the domain is ADMIN");
-  assert.doesNotMatch(out, /jdoe/);
-  assert.match(out, /ADMIN/);
+  const out = h.redact({ username: "ADMIN\\jdoe", note: "the domain is ADMIN" });
+  assert.match(out.username, /^user-[0-9a-f]{8}$/);
+  assert.equal(out.note, "the domain is ADMIN");
+  assert.equal(h.restore(out).username, "ADMIN\\jdoe");
 });
-
 test("first and last names become codes in place but ordinary words survive", () => {
   const h = createUsernameHider(KEY);
   const out = h.redact({ userFirstName: "Will", userLastName: "May", note: "We will meet in May" });
@@ -122,45 +114,15 @@ test("first and last names become codes in place but ordinary words survive", ()
   assert.deepEqual(h.restore({ a: out.userFirstName }), { a: "Will" });
 });
 
-test("device names stay readable even when they hold a learned person's name", () => {
+test("device, app and group names are never coded, and neither is free text around a table", () => {
   const h = createUsernameHider(KEY);
-  h.redact({ username: "bdoe", full_name: "Bob Doe" });
-  const out = h.redact({
-    data: [{ attributes: { name: "Bob Doe's iMac", serial_number: "C02X", model: "iMac20,1", username: "bdoe" } }],
-    rows: [{ ComputerName: "bdoe-laptop", user: "bdoe" }, { device_name: "Bob Doe Lab", hostname: "bdoe-mac" }],
-    group: { name: "Bob Doe" }, log: "Bob Doe logged in",
-  });
-  const d = out.data[0].attributes;
-  assert.equal(d.name, "Bob Doe's iMac");
-  assert.match(d.username, /^user-[0-9a-f]{8}$/, "the username on a device is still coded");
-  assert.equal(out.rows[0].ComputerName, "bdoe-laptop");
-  assert.match(out.rows[0].user, /^user-[0-9a-f]{8}$/);
-  assert.deepEqual([out.rows[1].device_name, out.rows[1].hostname], ["Bob Doe Lab", "bdoe-mac"]);
-  assert.doesNotMatch(JSON.stringify([out.group, out.log]), /Bob Doe/, "a name outside a device record is still coded");
-});
-
-test("device names stay readable inside report text, and the person's own name elsewhere is still coded", () => {
-  const h = createUsernameHider(KEY);
-  const root = mkdtempSync(join(tmpdir(), "devtext-"));
-  mkdirSync(join(root, "inventory-1"));
-  writeFileSync(join(root, "inventory-1", "users.csv"), "username,full_name\nbdoe,Bob Doe\n");
-  writeFileSync(join(root, "inventory-1", "devices.csv"), "serial_number,name,username\nC02X,Bob Doe's iMac,bdoe\nC02Y,bdoe,bdoe\n");
-  h.learnFromReports(root);
+  const rec = h.redact({ data: [{ attributes: { name: "Bob Doe's iMac", serial_number: "C02X", model: "iMac20,1", username: "bdoe" } }] }).data[0].attributes;
+  assert.equal(rec.name, "Bob Doe's iMac");
+  assert.match(rec.username, /^user-[0-9a-f]{8}$/);
   const md = "| device | owner |\n| --- | --- |\n| Bob Doe's iMac (C02X) | bdoe |\n\nBob Doe logged in to Bob Doe's iMac.";
   const out = h.redact({ report: md }).report;
-  assert.match(out, /\| Bob Doe's iMac \(C02X\) \| user-[0-9a-f]{8} \|/, "device name kept, owner coded");
-  assert.match(out, /^.*\n\nuser-[0-9a-f]{8} logged in to Bob Doe's iMac\.$/s, "the person is coded, the device name is not");
-  const live = createUsernameHider(KEY);
-  live.redact({ username: "bdoe", full_name: "Bob Doe" });
-  live.redact({ data: [{ attributes: { name: "Lab Bob Doe Mac", serial_number: "C02Z" } }] });
-  assert.match(live.redact({ note: "Lab Bob Doe Mac was reset by Bob Doe" }).note, /^Lab Bob Doe Mac was reset by user-[0-9a-f]{8}$/);
-  assert.doesNotMatch(h.redact({ x: "bdoe" }).x, /bdoe/, "a device named like a username is still coded");
-});
-
-test("learnDeviceNames keeps those device names readable in text, and a username-like one is still coded", () => {
-  const h = createUsernameHider(KEY);
-  h.redact({ username: "bdoe", full_name: "Bob Doe" });
-  assert.equal(h.learnDeviceNames(["Bob Doe - C02X-5001", "bdoe", "  ", "ab", "Bob Doe - C02X-5001"]), 2, "blank, short and repeated names are not new");
-  const out = h.redactText("| Bob Doe - C02X-5001 (C02X) | bdoe | Bob Doe |");
-  assert.match(out, /^\| Bob Doe - C02X-5001 \(C02X\) \| user-[0-9a-f]{8} \| user-[0-9a-f]{8} \|$/);
+  assert.match(out, /\| Bob Doe's iMac \(C02X\) \| user-[0-9a-f]{8} \|/);
+  assert.match(out, /\nBob Doe logged in to Bob Doe's iMac\.$/);
+  const html = h.redactText("<table><tr><th>serial</th><th>username</th></tr><tr><td>C02X</td><td>bdoe</td></tr></table><p>bdoe</p>");
+  assert.match(html, /<td>user-[0-9a-f]{8}<\/td><\/tr><\/table><p>bdoe<\/p>$/);
 });

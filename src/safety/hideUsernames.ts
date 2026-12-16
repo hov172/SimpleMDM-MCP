@@ -1,13 +1,15 @@
 // Hide usernames from the AI. When MCP_HIDE_USERNAMES is on, every tool result is filtered before it
-// reaches the model: user fields become stable codes ("user-7f3a09bc"), and a second pass swaps any
-// learned name found anywhere else in the text (device names, logs, report text) for the same code.
+// reaches the model: the value of a username, login, email or full-name field becomes a stable code
+// ("user-7f3a09bc"), in JSON keys and in CSV, Markdown and HTML table columns. Nothing else is touched:
+// device names, app and group names and free text are left as they are.
 // Codes in later tool arguments are turned back into the real name, so lookups and writes still work.
-// ponytail: the learned names live in memory only (a restart forgets them until the next result brings
-// them back); free-text names that never appeared in a user field (e.g. "Jane's MacBook") are not caught.
+// ponytail: a username written in free text, or in a column with an unusual name, is not caught. The learned
+// names live in memory only (they feed restore and the reveal script).
 
 import { createHmac, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { codeFields } from "./codeFields.js";
 
 const MIN_NAME_LENGTH = 3;
 const SCAN_INTERVAL_MS = 5000;
@@ -29,13 +31,8 @@ const HIDDEN_KEYS = new Set([
 // Parts of a name. Their value becomes a code where it stands, but is not searched for elsewhere, so a
 // first name such as "Will" or "May" does not turn ordinary words into codes.
 const NAME_PART_KEYS = new Set(["firstname", "lastname", "givenname", "surname", "userfirstname", "userlastname"]);
-// A device's own name is not a person: these keys are left readable, and so is `name` on a device record.
-const DEVICE_NAME_KEYS = new Set(["devicename", "computername", "hostname", "localhostname"]);
-const DEVICE_MARKER_KEYS = new Set(["serialnumber", "serial", "udid", "model", "modelid", "modelname"]);
 
 export const hideUsernamesEnabled = (): boolean => /^(1|true|on|yes)$/i.test(process.env.MCP_HIDE_USERNAMES ?? "");
-
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** True for a column or key that holds a person (a username, full name, email, or a part of a name). */
 export const isUserColumn = (header: string): boolean => {
@@ -64,8 +61,6 @@ export interface UsernameHider {
   redactText(text: string): string;
   restore<T>(value: T): T;
   learnFromReports(root: string): void;
-  /** Keep these device names readable in text (a list loaded up front). Returns how many were new. */
-  learnDeviceNames(names: string[]): number;
   /** Every real name learned so far (first spelling seen). */
   names(): string[];
   /** The stable code for one name, remembered so it can be revealed later. */
@@ -75,12 +70,7 @@ export interface UsernameHider {
 export function createUsernameHider(key: string | Buffer = randomBytes(32)): UsernameHider {
   const known = new Map<string, string>(); // lowercased name -> code
   const original = new Map<string, string>(); // code -> first-seen spelling
-  let matcher: RegExp | undefined;
-  let matcherSize = -1;
   let lastScanStart = 0;
-  const deviceNames = new Set<string>(); // lowercased device names, kept readable in text
-  let deviceMatcher: RegExp | undefined;
-  let deviceMatcherSize = -1;
 
   const codeFor = (name: string): string =>
     `user-${createHmac("sha256", key).update(name.toLowerCase()).digest("hex").slice(0, 8)}`;
@@ -107,56 +97,13 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     return code;
   }
 
-  const learnDevice = (raw: string): void => { const n = raw.trim().toLowerCase(); if (n.length >= MIN_NAME_LENGTH) deviceNames.add(n); };
-  const isDeviceKey = (key: string, hasMarker: boolean): boolean => DEVICE_NAME_KEYS.has(key) || (hasMarker && key === "name");
-
-  const sweepNames = (text: string): string => {
-    if (!matcher || matcherSize !== known.size) {
-      const names = [...known.keys()].sort((a, b) => b.length - a.length).map(escapeRegex);
-      matcher = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.join("|")})(?![\\p{L}\\p{N}])`, "giu");
-      matcherSize = known.size;
-    }
-    return text.replace(matcher, (hit) => known.get(hit.toLowerCase()) ?? hit);
-  };
-
-  // Device names are left as they are. A device named exactly like a known person is not protected.
-  // ponytail: a device name is matched as a whole string anywhere in the text, so a name that is also a common
-  // phrase is left readable there; the catch is a person's name written inside such a phrase.
-  function sweep(text: string): string {
-    if (known.size === 0 || text === "") return text;
-    const protectable = [...deviceNames].filter((n) => !known.has(n));
-    if (protectable.length === 0) return sweepNames(text);
-    if (!deviceMatcher || deviceMatcherSize !== deviceNames.size + known.size) {
-      const alt = protectable.sort((a, b) => b.length - a.length).map(escapeRegex).join("|");
-      deviceMatcher = new RegExp(`((?<![\\p{L}\\p{N}])(?:${alt})(?![\\p{L}\\p{N}]))`, "giu");
-      deviceMatcherSize = deviceNames.size + known.size;
-    }
-    return text.split(deviceMatcher).map((part, i) => (i % 2 === 1 ? part : sweepNames(part))).join("");
-  }
-
   function learnCsv(text: string): void {
     const lines = text.split(/\r?\n/);
-    const headers = csvCells(lines[0] ?? "").map(normalizeKey);
-    const hasMarker = headers.some((h) => DEVICE_MARKER_KEYS.has(h));
-    const columns = headers.flatMap((h, i) => (HIDDEN_KEYS.has(h) ? [i] : []));
-    const deviceColumns = headers.flatMap((h, i) => (isDeviceKey(h, hasMarker) ? [i] : []));
-    if (columns.length === 0 && deviceColumns.length === 0) return;
+    const columns = csvCells(lines[0] ?? "").flatMap((h, i) => (HIDDEN_KEYS.has(normalizeKey(h)) ? [i] : []));
+    if (columns.length === 0) return;
     for (const line of lines.slice(1)) {
       const cells = csvCells(line);
       for (const i of columns) if (cells[i]) learn(cells[i]);
-      for (const i of deviceColumns) if (cells[i]) learnDevice(cells[i]);
-    }
-  }
-
-  function learnKeys(value: unknown): void {
-    if (Array.isArray(value)) { value.forEach(learnKeys); return; }
-    if (value === null || typeof value !== "object") return;
-    const entries = Object.entries(value as Record<string, unknown>);
-    const hasMarker = entries.some(([k]) => DEVICE_MARKER_KEYS.has(normalizeKey(k)));
-    for (const [k, v] of entries) {
-      if (typeof v === "string" && HIDDEN_KEYS.has(normalizeKey(k))) learn(v);
-      else if (typeof v === "string" && isDeviceKey(normalizeKey(k), hasMarker)) learnDevice(v);
-      else learnKeys(v);
     }
   }
 
@@ -167,18 +114,28 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mapStrings(v, fn)]));
   };
 
-  // Like mapStrings with sweep, but a name part under its own key becomes a code in place, and a device's own
-  // name is left readable (a device record is one with a serial number, UDID or model).
+  // Code a user field's value; a value shorter than the minimum name length is left alone.
+  const codeField = (raw: string): string => (raw.trim().length < MIN_NAME_LENGTH ? raw : codePart(raw));
+
+  // Tables inside a string (a Markdown report, CSV or HTML text): only the user columns are coded.
+  const codeTables = (text: string): string => {
+    let out = text;
+    if (out.includes("|")) out = codeFields(out, ".md", codeField);
+    if (/<table/i.test(out)) out = codeFields(out, ".html", codeField);
+    if (out.includes(",") && out.includes("\n")) out = codeFields(out, ".csv", codeField);
+    return out;
+  };
+
+  // A value is coded only under a user key (see HIDDEN_KEYS and NAME_PART_KEYS).
   const redactValue = (value: unknown): unknown => {
-    if (typeof value === "string") return sweep(value);
+    if (typeof value === "string") return codeTables(value);
     if (Array.isArray(value)) return value.map(redactValue);
     if (value === null || typeof value !== "object") return value;
-    const entries = Object.entries(value as Record<string, unknown>);
-    const isDevice = entries.some(([k]) => DEVICE_MARKER_KEYS.has(normalizeKey(k)));
-    return Object.fromEntries(entries.map(([k, v]) => {
-      const key = normalizeKey(k);
-      if (typeof v === "string" && (DEVICE_NAME_KEYS.has(key) || (isDevice && key === "name"))) return [k, v];
-      return [k, typeof v === "string" && NAME_PART_KEYS.has(key) ? codePart(v) : redactValue(v)];
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => {
+      const isUser = isUserColumn(k);
+      if (isUser && typeof v === "string") return [k, codeField(v)];
+      if (isUser && Array.isArray(v)) return [k, v.map((x) => (typeof x === "string" ? codeField(x) : redactValue(x)))];
+      return [k, redactValue(v)];
     }));
   };
 
@@ -200,17 +157,11 @@ export function createUsernameHider(key: string | Buffer = randomBytes(32)): Use
   }
 
   return {
-    // Learn from user fields first so the sweep sees every name in this result, then replace everywhere.
-    redact: <T>(value: T): T => { learnKeys(value); return redactValue(value) as T; },
-    redactText: (text) => { learnCsv(text); return sweep(text); },
+    redact: <T>(value: T): T => redactValue(value) as T,
+    redactText: (text) => codeTables(text),
     restore: <T>(value: T): T => mapStrings(value, (s) => s.replace(CODE_PATTERN, (code) => original.get(code) ?? code)) as T,
     names: () => [...original.values()],
     codeName: codePart,
-    learnDeviceNames(names) {
-      const before = deviceNames.size;
-      names.forEach(learnDevice);
-      return deviceNames.size - before;
-    },
     learnFromReports(root) {
       const now = Date.now();
       if (now - lastScanStart < SCAN_INTERVAL_MS) return;
