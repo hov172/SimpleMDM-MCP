@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const { createUsernameHider } = await import("../dist/safety/hideUsernames.js");
 const { codeReportFolder, hideFilesEnabled, NAMES_FILE } = await import("../dist/safety/codeReportFiles.js");
@@ -79,4 +80,45 @@ test("the reveal script turns codes back into names using the names file", () =>
     { encoding: "utf8", env: { PATH: process.env.PATH, MCP_HIDE_USERNAMES_KEY: KEY } });
   assert.equal(run.status, 0, run.stderr);
   assert.match(readFileSync(out, "utf8"), /seen: bdoe/);
+});
+
+test("the manifest drops removed files and matches the coded files on disk", () => {
+  const { root, dir } = sample();
+  const sha = f => createHash("sha256").update(readFileSync(join(dir, f))).digest("hex");
+  const row = f => `${f},"a, file",all,,${readFileSync(join(dir, f)).length},${sha(f)},2026-12-16`;
+  writeFileSync(join(dir, "manifest.csv"), ["file,description,record_scope,data_row_count,bytes,sha256,generated_at",
+    row("users.csv"), row("sub/report.md"), row("report.pdf"), row("report.docx"), 'note,"Disclosure, with comma",all,,,,2026-12-16'].join("\r\n"));
+  codeReportFolder(dir, root, createUsernameHider(KEY));
+  const lines = readFileSync(join(dir, "manifest.csv"), "utf8").split("\r\n");
+  const files = lines.slice(1).map(l => l.split(",")[0]);
+  assert.deepEqual(files, ["users.csv", "sub/report.md", "note"], "removed files are gone, notes stay");
+  for (const f of ["users.csv", "sub/report.md"]) {
+    const cells = lines.find(l => l.startsWith(f + ",")).split(",");
+    const size = readFileSync(join(dir, f)).length;
+    assert.equal(cells.at(-3), String(size), `${f} bytes`);
+    assert.equal(cells.at(-2), sha(f), `${f} sha256`);
+  }
+});
+
+test("a config backup is restore data: it is never rewritten or emptied", () => {
+  const { root } = sample();
+  const dir = join(root, "config-backup-2026-12-16-01-00-00");
+  mkdirSync(dir);
+  const profile = '<?xml version="1.0"?><plist><string>bdoe</string></plist>';
+  writeFileSync(join(dir, "wifi.mobileconfig"), profile);
+  writeFileSync(join(dir, "manifest.json"), '{"owner":"bdoe"}');
+  const hider = createUsernameHider(KEY);
+  hider.redactText("serial,username\nC02X,bdoe\n"); // bdoe is a known name
+  const result = codeReportFolder(dir, root, hider);
+  assert.deepEqual(result, { coded: 0, removed: [] });
+  assert.equal(readFileSync(join(dir, "wifi.mobileconfig"), "utf8"), profile);
+  assert.equal(readFileSync(join(dir, "manifest.json"), "utf8"), '{"owner":"bdoe"}');
+});
+
+test("only document and bundle files are removed; other files are left alone", () => {
+  const { root, dir } = sample();
+  for (const f of ["chart.png", "slides.pptx", "sheet.xlsx", "bundle.zip", "manifest.sha256"]) writeFileSync(join(dir, f), "x");
+  const result = codeReportFolder(dir, root, createUsernameHider(KEY));
+  assert.deepEqual(result.removed.sort(), ["bundle.zip", "manifest.sha256", "report.docx", "report.pdf", "sheet.xlsx", "slides.pptx"]);
+  assert.equal(existsSync(join(dir, "chart.png")), true);
 });

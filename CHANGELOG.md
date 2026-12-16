@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+- **Fixed (coded report files):** `manifest.csv` no longer lists removed files, and its sizes and hashes now match the coded files. Only documents and bundles (PDF, Word, Excel, PowerPoint, zip, tar.gz, `manifest.sha256`) are removed; other files are left alone. A `config-backup-*` folder is restore data and is never rewritten or emptied.
+
 ## [0.45.0] - 2026-12-16
 
 - **Coded report files (opt-in):** `MCP_HIDE_USERNAMES_FILES=1`, with hiding usernames on, writes codes instead of names into the text files of each new report. PDF and Word copies are removed. A private `hidden-names.txt` in the reports folder (never listed or downloaded) lets the reveal script restore names. The admin page's **Hide usernames from Claude** card has a **Report files** switch.
